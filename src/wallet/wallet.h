@@ -29,6 +29,7 @@
 #include "validation.h"
 #include "validationinterface.h"
 #include "wallet/scriptpubkeyman.h"
+#include "wallet/transaction.h"
 #include "wallet/types.h"
 #include "wallet/walletdb.h"
 
@@ -147,58 +148,6 @@ enum AvailableCoinsType {
     ONLY_NONDENOMINATED_NOT15000IFMN = 4,           // ONLY_NONDENOMINATED and not 15000 SCH at the same time
     ONLY_15000 = 5,                                 // find masternode outputs including locked ones (use with caution)
     STAKEABLE_COINS = 6                             // UTXO's that are valid for staking
-};
-
-/** A key pool entry */
-class CKeyPool
-{
-public:
-    //! The time at which the key was generated. Set in AddKeypoolPubKeyWithDB
-    int64_t nTime;
-    //! The public key
-    CPubKey vchPubKey;
-    bool fInternal; // for change outputs
-    bool m_pre_split; // For keys generated before keypool split upgrade
-
-    CKeyPool();
-    CKeyPool(const CPubKey& vchPubKeyIn, bool fInternalIn);
-
-    SERIALIZE_METHODS(CKeyPool, obj)
-    {
-        int nVersion = s.GetVersion();
-
-        if (!(s.GetType() & SER_GETHASH)) {
-            READWRITE(nVersion);
-        }
-
-        READWRITE(
-            obj.nTime,
-            obj.vchPubKey);
-
-        bool fInternal = obj.fInternal;
-
-        try {
-            READWRITE(fInternal);
-        } catch (std::ios_base::failure&) {
-            fInternal = false;
-        }
-
-        SER_READ(obj,
-            obj.fInternal = fInternal;
-        );
-
-        bool m_pre_split = obj.m_pre_split;
-
-        try {
-            READWRITE(m_pre_split);
-        } catch (std::ios_base::failure&) {
-            m_pre_split = false;
-        }
-
-        SER_READ(obj,
-            obj.m_pre_split = m_pre_split;
-        );
-    }
 };
 
 /** Record info about last stake attempt:
@@ -385,7 +334,12 @@ public:
     }
 };
 
-} // namespace wallet
+struct CRecipient
+{
+    CScript scriptPubKey;
+    CAmount nAmount;
+    bool fSubtractFeeFromAmount;
+};
 
 /**
  * A CWallet is an extension of a keystore, which also maintains a set of transactions and balances,
@@ -427,13 +381,25 @@ private:
      */
     typedef std::multimap<COutPoint, uint256> TxSpends;
     TxSpends mapTxSpends;
-    void AddToSpends(const COutPoint& outpoint, const uint256& wtxid);
-    void AddToSpends(const uint256& wtxid);
+    void AddToSpends(const COutPoint& outpoint, const uint256& wtxid, WalletBatch* batch = nullptr);
+    virtual void AddToSpends(const CWalletTx& wtx, WalletBatch* batch = nullptr);
 
-    /* Mark a transaction (and its in-wallet descendants) as conflicting with a particular block. */
-    void MarkConflicted(const uint256& hashBlock, const uint256& hashTx);
+    /** Mark a transaction (and its in-wallet descendants) as conflicting with a particular block. */
+    virtual void MarkConflicted(const uint256& hashBlock, int conflicting_height, const uint256& hashTx);
 
-    void SyncMetaData(std::pair<TxSpends::iterator, TxSpends::iterator>);
+    enum class TxUpdate { UNCHANGED, CHANGED, NOTIFY_CHANGED };
+
+    using TryUpdatingStateFn = std::function<TxUpdate(CWalletTx& wtx)>;
+
+    /** Mark a transaction (and its in-wallet descendants) as a particular tx state. */
+    void RecursiveUpdateTxState(const uint256& tx_hash, const TryUpdatingStateFn& try_updating_state) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    void RecursiveUpdateTxState(WalletBatch* batch, const uint256& tx_hash, const TryUpdatingStateFn& try_updating_state) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    /** Mark a transaction's inputs dirty, thus forcing the outputs to be recomputed */
+    void MarkInputsDirty(const CTransactionRef& tx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    virtual void SyncMetaData(std::pair<TxSpends::iterator, TxSpends::iterator>) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
     /* HD derive new child key (on internal or external chain) */
     void DeriveNewChildKey(CKeyMetadata& metadata, CKey& secretRet, uint32_t nAccountIndex, bool fInternal /*= false*/);
 
@@ -457,20 +423,40 @@ public:
     bool StakeableCoins(std::vector<CStakeableOutput>* pCoins = nullptr);
     bool IsCollateralAmount(CAmount nInputAmount) const;
 
-    /*
+    /**
      * Main wallet lock.
-     * This lock protects all the fields added by CWallet
-     *   except for:
-     *      fFileBacked (immutable after instantiation)
-     *      strWalletFile (immutable after instantiation)
+     * This lock protects all the fields added by CWallet.
      */
     mutable RecursiveMutex cs_wallet;
 
     bool fFileBacked;
     bool fWalletUnlockStaking;
-    std::string strWalletFile;
 
-    std::unique_ptr<wallet::WalletDatabase> database;
+    /** Interface for accessing chain state. */
+    interfaces::Chain* m_chain;
+
+    /** Wallet name: relative directory name or "" for default wallet. */
+    std::string m_name;
+
+    /** Internal database handle. */
+    std::unique_ptr<WalletDatabase> m_database;
+
+    /**
+     * The following is used to keep track of how far behind the wallet is
+     * from the chain sync, and to allow clients to block on us being caught up.
+     *
+     * Processed hash is a pointer on node's tip and doesn't imply that the wallet
+     * has scanned sequentially all blocks up to this one.
+     */
+    uint256 m_last_block_processed GUARDED_BY(cs_wallet);
+
+    /**
+     * Height of last block processed is used by wallet to know depth of transactions
+     * without relying on Chain interface beyond asynchronous updates. For safety, we
+     * initialize it to -1. Height is a pointer on node's tip and doesn't imply
+     * that the wallet has scanned sequentially all blocks up to this one.
+     */
+    int m_last_block_processed_height GUARDED_BY(cs_wallet) = -1;
 
     void LoadKeyPool(int nIndex, const CKeyPool &keypool)
     {
@@ -521,49 +507,117 @@ public:
     bool fCombineDust;
     CAmount nAutoCombineThreshold;
 
-    CWallet();
-    CWallet(
-    std::string strWalletFileIn,
-    std::unique_ptr<wallet::WalletDatabase> databaseIn);
+    WalletDatabase& GetDatabase() const
+    {
+        assert(static_cast<bool>(m_database));
+        return *m_database;
+    }
+
+    /** Get a name for this wallet for logging/debugging purposes.
+     */
+    const std::string& GetName() const { return m_name; }
+
+    /** Construct wallet with specified name and database implementation. */
+    CWallet(interfaces::Chain* chain, const std::string& name, std::unique_ptr<WalletDatabase> database)
+        : m_chain(chain),
+          m_name(name),
+          m_database(std::move(database))
+    {
+        SetNull();
+        fFileBacked = true;
+    }
+
     ~CWallet();
+
+    /** Interface to assert chain access */
+    bool HaveChain() const { return m_chain ? true : false; }
+
+    interfaces::Chain& chain() const
+    {
+        assert(m_chain);
+        return *m_chain;
+    }
+
+    /** Get last block processed height */
+    int GetLastBlockHeight() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+    {
+        AssertLockHeld(cs_wallet);
+        assert(m_last_block_processed_height >= 0);
+        return m_last_block_processed_height;
+    }
+
+    uint256 GetLastBlockHash() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+    {
+        AssertLockHeld(cs_wallet);
+        assert(m_last_block_processed_height >= 0);
+        return m_last_block_processed;
+    }
+
+    /** Set last block processed height */
+    void SetLastBlockProcessed(int block_height, uint256 block_hash) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+    {
+        AssertLockHeld(cs_wallet);
+        m_last_block_processed_height = block_height;
+        m_last_block_processed = block_hash;
+    }
+
+    /**
+     * Return transaction depth in the active chain:
+     * <0  conflicts with a transaction this deep in the active chain
+     *  0  unconfirmed or inactive
+     * >=1 confirmed this many blocks deep
+     */
+    int GetTxDepthInMainChain(const CWalletTx& wtx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    bool IsTxInMainChain(const CWalletTx& wtx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+    {
+        AssertLockHeld(cs_wallet);
+        return GetTxDepthInMainChain(wtx) > 0;
+    }
+
+    bool IsTxLockedByInstantSend(const CWalletTx& wtx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool IsTxChainLocked(const CWalletTx& wtx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    /**
+     * Return the number of blocks remaining before a generated transaction
+     * is mature. SCH applies the same historical maturity rule to coinbase
+     * and coinstake transactions.
+     */
+    int GetTxBlocksToMaturity(const CWalletTx& wtx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    bool IsTxImmatureCoinBase(const CWalletTx& wtx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    bool IsTxImmature(const CWalletTx& wtx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet)
+    {
+        AssertLockHeld(cs_wallet);
+        return GetTxBlocksToMaturity(wtx) > 0;
+    }
 
     void SetNull();
     bool isMultiSendEnabled();
     void setMultiSendDisabled();
-
     std::map<uint256, CWalletTx> mapWallet;
     std::list<CAccountingEntry> laccentries;
-
-    typedef std::pair<CWalletTx*, CAccountingEntry*> TxPair;
-    typedef std::multimap<int64_t, TxPair > TxItems;
+    typedef std::multimap<int64_t, CWalletTx*> TxItems;
     TxItems wtxOrdered;
-
     int64_t nOrderPosNext;
     std::map<uint256, int> mapRequestCount;
-
-    std::map<CTxDestination, wallet::CAddressBookData> m_address_book;
-    const wallet::CAddressBookData* FindAddressBookEntry(const CTxDestination&, bool allow_change = false) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-
+    std::map<CTxDestination, CAddressBookData> m_address_book;
+    const CAddressBookData* FindAddressBookEntry(const CTxDestination&, bool allow_change = false) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     std::set<COutPoint> setLockedCoins;
-
     int64_t nTimeFirstKey;
-    std::map<CKeyID, CHDPubKey> mapHdPubKeys; //<! memory map of HD extended pubkeys
-
+    std::map<CKeyID, CHDPubKey> mapHdPubKeys; //!< memory map of HD extended pubkeys
     const CWalletTx* GetWalletTx(const uint256& hash) const;
-
     std::vector<CWalletTx> getWalletTxs();
     std::string GetUniqueWalletBackupName() const;
-
-    wallet::WalletDatabase* GetDBHandlePtr() const
+    WalletDatabase* GetDBHandlePtr() const
     {
-        return database.get();
+        return m_database.get();
     }
-
-    wallet::WalletDatabase& GetDBHandle() const
+    WalletDatabase& GetDBHandle() const
     {
-        return *database;
+        return GetDatabase();
     }
-
     //! check whether we are allowed to upgrade (or already support) to the named feature
     bool CanSupportFeature(enum WalletFeature wf);
 
@@ -582,11 +636,11 @@ public:
 
     bool IsSpent(const COutPoint& outpoint) const;
 
-    bool IsLockedCoin(const COutPoint& output) const;
-    void LockCoin(const COutPoint& output);
-    void UnlockCoin(const COutPoint& output);
-    void UnlockAllCoins();
-    void ListLockedCoins(std::vector<COutPoint>& vOutpts);
+    bool IsLockedCoin(const COutPoint& output) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool LockCoin(const COutPoint& output, WalletBatch* batch = nullptr) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool UnlockCoin(const COutPoint& output, WalletBatch* batch = nullptr) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    bool UnlockAllCoins() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    void ListLockedCoins(std::vector<COutPoint>& vOutpts) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     void AbortRescan()
     {
@@ -683,8 +737,8 @@ public:
     bool AddToWallet(const CWalletTx& wtxIn,
     bool fFromLoadWallet, WalletBatch* batch);
 
-    void SyncTransaction(const CTransaction& tx, const CBlock* pblock);
-    bool AddToWalletIfInvolvingMe(const CTransaction& tx, const CBlock* pblock, bool fUpdate);
+    void SyncTransaction(const CTransactionRef& tx, const SyncTxState& state, bool update_tx = true, bool rescanning_old_block = false) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    virtual bool AddToWalletIfInvolvingMe(const CTransactionRef& tx, const SyncTxState& state, bool fUpdate, bool rescanning_old_block) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     void EraseFromWallet(const uint256& hash);
 
     /**
@@ -803,7 +857,10 @@ public:
     bool GetDecryptedHDChain(CHDChain& hdChainRet);
 
     //! Get wallet transactions that conflict with given transaction (spend same outputs)
-    std::set<uint256> GetConflicts(const uint256& txid) const;
+    std::set<uint256> GetConflicts(const uint256& txid) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
+    //! Get wallet transactions that conflict with the given wallet transaction.
+    std::set<uint256> GetTxConflicts(const CWalletTx& wtx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     //! Flush the wallet database.
     void Flush(bool shutdown = false);
@@ -895,74 +952,6 @@ static void WriteOrderPos(const int64_t& nOrderPos, mapValue_t& mapValue)
         return;
     mapValue["n"] = util::ToString(nOrderPos);
 }
-
-struct COutputEntry {
-    CTxDestination destination;
-    CAmount amount;
-    int vout;
-};
-
-/** A transaction with a merkle branch linking it to the block chain. */
-class CMerkleTx : public CTransaction
-{
-private:
-    /** Constant used in hashBlock to indicate tx has been abandoned */
-    static const uint256 ABANDON_HASH;
-
-public:
-    uint256 hashBlock;
-    /* An nIndex == -1 means that hashBlock (in nonzero) refers to the earliest
-     * block in the chain we know this or any in-wallet dependency conflicts
-     * with. Older clients interpret nIndex == -1 as unconfirmed for backward
-     * compatibility.
-     */
-    int nIndex;
-
-    CMerkleTx()
-    {
-        Init();
-    }
-
-    CMerkleTx(const CTransaction& txIn) : CTransaction(txIn)
-    {
-        Init();
-    }
-
-    void Init()
-    {
-        hashBlock = UINT256_ZERO;
-        nIndex = -1;
-    }
-
-    SERIALIZE_METHODS(CMerkleTx, obj)
-    {
-        std::vector<uint256> vMerkleBranch; // For compatibility with older versions.
-
-        READWRITE(
-            AsBase<CTransaction>(obj),
-            obj.hashBlock,
-            vMerkleBranch,
-            obj.nIndex);
-    }
-
-    void SetMerkleBranch(const CBlock& block);
-
-    /**
-     * Return depth of transaction in blockchain:
-     * <0  : conflicts with a transaction this deep in the blockchain
-     *  0  : in memory pool, waiting to be included in a block
-     * >=1 : this many blocks deep in the main chain
-     */
-    int GetDepthInMainChain(const CBlockIndex*& pindexRet) const;
-    int GetDepthInMainChain() const;
-    bool IsInMainChain() const;
-    bool IsInMainChainImmature() const;
-    int GetBlocksToMaturity() const;
-    bool AcceptToMemoryPool(bool fLimitFree = true, bool fRejectInsaneFee = true, bool ignoreFees = false);
-    bool hashUnset() const { return (hashBlock.IsNull() || hashBlock == ABANDON_HASH); }
-    bool isAbandoned() const { return (hashBlock == ABANDON_HASH); }
-    void setAbandoned() { hashBlock = ABANDON_HASH; }
-};
 
 /**
  * A transaction with a bunch of additional info that only the owner cares about.
@@ -1136,41 +1125,19 @@ public:
     std::set<uint256> GetConflicts() const;
 };
 
-class COutput
+class CStakeableOutput
 {
 public:
     const CWalletTx* tx;
     int i;
-    int nDepth;
-    bool fSpendable;
-
-    COutput(const CWalletTx* txIn, int iIn, int nDepthIn, bool fSpendableIn)
-    {
-        tx = txIn;
-        i = iIn;
-        nDepth = nDepthIn;
-        fSpendable = fSpendableIn;
-    }
-
-    CAmount Value() const
-    {
-        return tx->vout[i].nValue;
-    }
-
-    std::string ToString() const;
-};
-
-class CStakeableOutput : public COutput
-{
-public:
     const CBlockIndex* pindex;
 
     CStakeableOutput(
         const CWalletTx* txIn,
         int iIn,
-        int nDepthIn,
         const CBlockIndex* pindexIn)
-        : COutput(txIn, iIn, nDepthIn, true),
+        : tx(txIn),
+          i(iIn),
           pindex(pindexIn)
     {
     }
@@ -1397,5 +1364,24 @@ public:
         m_wallet->fScanningWallet = false;
     }
 };
+
+//! Explicitly delete the wallet.
+//! Blocks the current thread until the wallet is destructed.
+void WaitForDeleteWallet(std::shared_ptr<CWallet>&& wallet);
+
+bool AddWallet(WalletContext& context, const std::shared_ptr<CWallet>& wallet);
+bool RemoveWallet(WalletContext& context, const std::shared_ptr<CWallet>& wallet, std::optional<bool> load_on_start, std::vector<bilingual_str>& warnings);
+bool RemoveWallet(WalletContext& context, const std::shared_ptr<CWallet>& wallet, std::optional<bool> load_on_start);
+std::vector<std::shared_ptr<CWallet>> GetWallets(WalletContext& context);
+std::shared_ptr<CWallet> GetDefaultWallet(WalletContext& context, size_t& count);
+std::shared_ptr<CWallet> GetWallet(WalletContext& context, const std::string& name);
+std::shared_ptr<CWallet> LoadWallet(WalletContext& context, const std::string& name, std::optional<bool> load_on_start, const DatabaseOptions& options, DatabaseStatus& status, bilingual_str& error, std::vector<bilingual_str>& warnings);
+std::shared_ptr<CWallet> CreateWallet(WalletContext& context, const std::string& name, std::optional<bool> load_on_start, DatabaseOptions& options, DatabaseStatus& status, bilingual_str& error, std::vector<bilingual_str>& warnings);
+std::shared_ptr<CWallet> RestoreWallet(WalletContext& context, const fs::path& backup_file, const std::string& wallet_name, std::optional<bool> load_on_start, DatabaseStatus& status, bilingual_str& error, std::vector<bilingual_str>& warnings, bool load_after_restore = true, bool allow_unnamed = false);
+std::unique_ptr<interfaces::Handler> HandleLoadWallet(WalletContext& context, LoadWalletFn load_wallet);
+void NotifyWalletLoaded(WalletContext& context, const std::shared_ptr<CWallet>& wallet);
+std::unique_ptr<WalletDatabase> MakeWalletDatabase(const std::string& name, const DatabaseOptions& options, DatabaseStatus& status, bilingual_str& error);
+
+} // namespace wallet
 
 #endif // SCHILLINGCOIN_WALLET_H

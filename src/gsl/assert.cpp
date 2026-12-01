@@ -1,7 +1,9 @@
 ///////////////////////////////////////////////////////////////////////////////
 //
+// Copyright (c) 2015 Microsoft Corporation.
 // Copyright (c) 2023 The Dash Core developers
-// Copyright (c) 2015 Microsoft Corporation. All rights reserved.
+// Copyright (c) 2026 The SchillingCoin developers
+// All rights reserved.
 //
 // This code is licensed under the MIT License (MIT).
 //
@@ -33,11 +35,10 @@ namespace details
                                                             << loc.column() << ":" << loc.function_name()
                                                             << std::endl;
     std::cerr << s.str() << std::flush;
-    LogPrintf("%s", s.str()); /* Continued */
+    LogError("%s", s.str());
     std::terminate();
 #endif // defined(GSL_MSVC_USE_STL_NOEXCEPTION_WORKAROUND)
 }
 
 } // namespace details
 } // namespace gsl
-

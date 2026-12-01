@@ -14,6 +14,8 @@
 #include "guiinterface.h"
 #include "guiutil.h"
 #include "init.h"
+#include "interfaces/init.h"
+#include "interfaces/node.h"
 #include "intro.h"
 #include "net.h"
 #include "networkstyle.h"
@@ -194,6 +196,9 @@ public:
 #endif
     /// parameter interaction/setup based on rules
     void parameterSetup();
+    /// Create node interface
+    void createNode(interfaces::Init& init);
+    interfaces::Node& node() const { return *m_node; }
     /// Create options model
     void createOptionsModel();
     /// Create main window
@@ -233,6 +238,7 @@ Q_SIGNALS:
     void splashFinished(QWidget* window);
 
 private:
+    std::unique_ptr<interfaces::Node> m_node;
     QThread* coreThread;
     OptionsModel* optionsModel;
     ClientModel* clientModel;
@@ -359,6 +365,13 @@ void BitcoinApplication::createPaymentServer()
     paymentServer = new PaymentServer(this);
 }
 #endif
+
+void BitcoinApplication::createNode(interfaces::Init& init)
+{
+    assert(!m_node);
+    m_node = init.makeNode();
+    assert(m_node);
+}
 
 void BitcoinApplication::createOptionsModel()
 {
@@ -503,7 +516,7 @@ void BitcoinApplication::initializeResult(int retval)
         paymentServer->setOptionsModel(optionsModel);
 #endif
 
-        clientModel = new ClientModel(optionsModel);
+        clientModel = new ClientModel(node(), optionsModel);
         window->setClientModel(clientModel);
 
 #ifdef ENABLE_WALLET
@@ -584,6 +597,8 @@ int main(int argc, char* argv[])
     QApplication::setAttribute(Qt::AA_DontShowIconsInMenus);
 #endif
     BitcoinApplication app(argc, argv);
+    std::unique_ptr<interfaces::Init> init = interfaces::MakeGuiInit(argc, argv);
+    assert(init);
 
     // Register meta types used for QMetaObject::invokeMethod
     qRegisterMetaType<bool*>();
@@ -690,6 +705,7 @@ int main(int argc, char* argv[])
     qInstallMessageHandler(DebugMessageHandler);
     // Allow parameter interaction before we create the options model
     app.parameterSetup();
+    app.createNode(*init);
     // Load GUI settings from QSettings
     app.createOptionsModel();
 

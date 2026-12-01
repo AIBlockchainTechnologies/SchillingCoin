@@ -27,6 +27,9 @@ static const int GETHEADERS_VERSION = 70000;
 //! Continue accepting historical SCH peers during the pre-DIP2 transition.
 static const int MIN_PEER_PROTO_VERSION = 70003;
 
+//! Minimum protocol version accepted for deterministic masternode DKG participation.
+static const int MIN_MASTERNODE_PROTO_VERSION = PROTOCOL_VERSION;
+
 //! Historical SCH masternode-announcement compatibility.
 static const int MIN_PEER_MNANNOUNCE = 70003;
 

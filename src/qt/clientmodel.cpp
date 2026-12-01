@@ -12,6 +12,7 @@
 #include "guiconstants.h"
 #include "guiinterface.h"
 #include "guiutil.h"
+#include "interfaces/node.h"
 #include "net.h"
 #include "net_processing.h"
 #include "netaddress.h"
@@ -43,8 +44,9 @@ static boost::signals2::connection g_connBannedListChanged;
 static boost::signals2::connection g_connNotifyBlockTip;
 static boost::signals2::connection g_connNotifyAdditionalDataSyncProgressChanged;
 
-ClientModel::ClientModel(OptionsModel* optionsModel, QObject* parent) :
+ClientModel::ClientModel(interfaces::Node& node, OptionsModel* optionsModel, QObject* parent) :
     QObject(parent),
+    m_node(node),
     optionsModel(optionsModel),
     peerTableModel(0),
     banTableModel(0),

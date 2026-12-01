@@ -83,12 +83,12 @@ void ActiveContext::UpdatedBlockTip(const CBlockIndex* pindexNew, const CBlockIn
 
     if (m_chainman.IsSnapshotActiveAndUnvalidated()) {
         if (!m_snapshot_duty_blocked.exchange(true)) {
-            LogPrintf("Masternode DKG participation and quorum signing are disabled until snapshot background validation completes\n");
+            LogInfo("Masternode DKG participation and quorum signing are disabled until snapshot background validation completes\n");
         }
         return;
     }
     if (m_snapshot_duty_blocked.exchange(false)) {
-        LogPrintf("Snapshot background validation completed; masternode DKG participation and quorum signing are enabled\n");
+        LogInfo("Snapshot background validation completed; masternode DKG participation and quorum signing are enabled\n");
     }
 
     ehf_sighandler->UpdatedBlockTip(pindexNew);

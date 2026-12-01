@@ -71,12 +71,12 @@ public:
         return (*this);
     }
 
-    void write(Span<const std::byte> src)
+    void write(std::span<const std::byte> src)
     {
         stream->write(src);
     }
 
-    void read(Span<std::byte> dst)
+    void read(std::span<std::byte> dst)
     {
         stream->read(dst);
     }
@@ -117,7 +117,7 @@ class CVectorWriter
     {
         ::SerializeMany(*this, std::forward<Args>(args)...);
     }
-    void write(Span<const std::byte> src)
+    void write(std::span<const std::byte> src)
     {
         assert(nPos <= vchData.size());
         size_t nOverwrite = std::min(src.size(), vchData.size() - nPos);
@@ -125,7 +125,7 @@ class CVectorWriter
             memcpy(vchData.data() + nPos, src.data(), nOverwrite);
         }
         if (nOverwrite < src.size()) {
-            vchData.insert(vchData.end(), UCharCast(src.data()) + nOverwrite, UCharCast(src.end()));
+            vchData.insert(vchData.end(), UCharCast(src.data()) + nOverwrite, UCharCast(src.data() + src.size()));
         }
         nPos += src.size();
     }
@@ -224,9 +224,9 @@ public:
     typedef vector_type::const_iterator   const_iterator;
     typedef vector_type::reverse_iterator reverse_iterator;
 
-    explicit DataStream() {}
-    explicit DataStream(Span<const uint8_t> sp) : DataStream{AsBytes(sp)} {}
-    explicit DataStream(Span<const value_type> sp) : vch(sp.data(), sp.data() + sp.size()) {}
+    explicit DataStream() = default;
+    explicit DataStream(std::span<const uint8_t> sp) : DataStream{std::as_bytes(sp)} {}
+    explicit DataStream(std::span<const value_type> sp) : vch(sp.data(), sp.data() + sp.size()) {}
 
     std::string str() const
     {
@@ -278,7 +278,7 @@ public:
     bool eof() const             { return size() == 0; }
     int in_avail() const         { return size(); }
 
-    void read(Span<value_type> dst)
+    void read(std::span<value_type> dst)
     {
         if (dst.size() == 0) return;
 
@@ -311,7 +311,7 @@ public:
         m_read_pos = next_read_pos.value();
     }
 
-    void write(Span<const value_type> src)
+    void write(std::span<const value_type> src)
     {
         // Write to the end of the buffer
         vch.insert(vch.end(), src.begin(), src.end());
@@ -559,7 +559,7 @@ public:
     bool IsNull() const { return m_file == nullptr; }
 
     /** Implementation detail, only used internally. */
-    std::size_t detail_fread(Span<std::byte> dst);
+    std::size_t detail_fread(std::span<std::byte> dst);
 
     /** Wrapper around fseek(). Will throw if seeking is not possible. */
     void seek(int64_t offset, int origin);
@@ -567,9 +567,9 @@ public:
     //
     // Stream subset
     //
-    void read(Span<std::byte> dst);
+    void read(std::span<std::byte> dst);
     void ignore(size_t nSize);
-    void write(Span<const std::byte> src);
+    void write(std::span<const std::byte> src);
 
     template <typename T>
     AutoFile& operator<<(const T& obj)
@@ -705,7 +705,7 @@ public:
     }
 
     //! read a number of bytes
-    void read(Span<std::byte> dst)
+    void read(std::span<std::byte> dst)
     {
         while (dst.size() > 0) {
             auto [buffer_pointer, length]{AdvanceStream(dst.size())};

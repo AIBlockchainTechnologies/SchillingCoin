@@ -55,32 +55,96 @@ namespace {
 WalletTx MakeWalletTx(CWallet& wallet, const CWalletTx& wtx)
 {
     LOCK(wallet.cs_wallet);
+
     WalletTx result;
     result.tx = wtx.GetTx();
+
     result.txin_is_mine.reserve(result.tx->vin.size());
-    for (const auto& txin : result.tx->vin) {
-        result.txin_is_mine.emplace_back(InputIsMine(wallet, txin));
+    result.txin_is_watch_only.reserve(result.tx->vin.size());
+    result.txin_p2cs_is_spendable.reserve(result.tx->vin.size());
+    result.txin_p2cs_owner_address.reserve(result.tx->vin.size());
+
+    for (const CTxIn& txin : result.tx->vin) {
+        const isminetype input_is_mine{InputIsMine(wallet, txin)};
+        result.txin_is_mine.emplace_back(input_is_mine != ISMINE_NO);
+        result.txin_is_watch_only.emplace_back(
+            (input_is_mine & ISMINE_WATCH_ONLY) != ISMINE_NO);
+        result.txin_p2cs_is_spendable.emplace_back(false);
+        result.txin_p2cs_owner_address.emplace_back();
+
+        const CWalletTx* previous_tx{wallet.GetWalletTx(txin.prevout.hash.ToUint256())};
+        if (previous_tx == nullptr || txin.prevout.n >= previous_tx->tx->vout.size()) {
+            continue;
+        }
+
+        const CTxOut& previous_output{previous_tx->tx->vout[txin.prevout.n]};
+        if (!previous_output.scriptPubKey.IsPayToColdStaking()) {
+            continue;
+        }
+
+        result.txin_p2cs_is_spendable.back() =
+            (input_is_mine & ISMINE_SPENDABLE_ALL) != ISMINE_NO;
+        ExtractDestination(
+            previous_output.scriptPubKey,
+            result.txin_p2cs_owner_address.back(),
+            /*fColdStake=*/false);
     }
+
     result.txout_is_mine.reserve(result.tx->vout.size());
+    result.txout_is_watch_only.reserve(result.tx->vout.size());
+    result.txout_is_change.reserve(result.tx->vout.size());
     result.txout_address.reserve(result.tx->vout.size());
     result.txout_address_is_mine.reserve(result.tx->vout.size());
-    for (const auto& txout : result.tx->vout) {
-        result.txout_is_mine.emplace_back(wallet.IsMine(txout));
-        result.txout_is_change.push_back(OutputIsChange(wallet, txout));
+    result.txout_p2cs_is_spendable.reserve(result.tx->vout.size());
+    result.txout_p2cs_owner_address.reserve(result.tx->vout.size());
+
+    for (const CTxOut& txout : result.tx->vout) {
+        const isminetype output_is_mine{wallet.IsMine(txout)};
+        result.txout_is_mine.emplace_back(output_is_mine != ISMINE_NO);
+        result.txout_is_watch_only.emplace_back(
+            (output_is_mine & ISMINE_WATCH_ONLY) != ISMINE_NO);
+        result.txout_is_change.emplace_back(OutputIsChange(wallet, txout));
         result.txout_address.emplace_back();
-        result.txout_address_is_mine.emplace_back(ExtractDestination(txout.scriptPubKey, result.txout_address.back()) ?
-                                                      wallet.IsMine(result.txout_address.back()) :
-                                                      false);
+        result.txout_address_is_mine.emplace_back(
+            ExtractDestination(txout.scriptPubKey, result.txout_address.back()) &&
+            wallet.IsMine(result.txout_address.back()) != ISMINE_NO);
+        result.txout_p2cs_is_spendable.emplace_back(false);
+        result.txout_p2cs_owner_address.emplace_back();
+
+        if (!txout.scriptPubKey.IsPayToColdStaking()) {
+            continue;
+        }
+
+        result.txout_p2cs_is_spendable.back() =
+            (output_is_mine & ISMINE_SPENDABLE_DELEGATED) != ISMINE_NO;
+        ExtractDestination(
+            txout.scriptPubKey,
+            result.txout_p2cs_owner_address.back(),
+            /*fColdStake=*/false);
     }
-    result.credit = CachedTxGetCredit(wallet, wtx, /*avoid_reuse=*/true);
-    result.debit = CachedTxGetDebit(wallet, wtx, /*avoid_reuse=*/true);
+
+    result.credit = CachedTxGetCredit(wallet, wtx, ISMINE_ALL);
+    result.debit = CachedTxGetDebit(wallet, wtx, ISMINE_ALL);
     result.change = CachedTxGetChange(wallet, wtx);
+    result.cold_staking_credit =
+        CachedTxGetAvailableCredit(wallet, wtx, ISMINE_COLD);
+    result.cold_staking_debit =
+        CachedTxGetDebit(wallet, wtx, ISMINE_COLD);
+    result.stake_delegation_credit =
+        CachedTxGetAvailableCredit(wallet, wtx, ISMINE_SPENDABLE_DELEGATED);
+    result.stake_delegation_debit =
+        CachedTxGetDebit(wallet, wtx, ISMINE_SPENDABLE_DELEGATED);
     result.time = wtx.GetTxTime();
     result.from = wtx.m_from;
     result.message = wtx.m_message;
     result.comment = wtx.m_comment;
     result.comment_to = wtx.m_comment_to;
     result.is_coinbase = wtx.IsCoinBase();
+    result.is_coinstake = wtx.IsCoinStake();
+    result.is_from_me = CachedTxIsFromMe(wallet, wtx, ISMINE_ALL);
+    result.has_p2cs_inputs = CachedTxHasP2CSInputs(wallet, wtx);
+    result.has_p2cs_outputs = result.tx->HasP2CSOutputs();
+
     return result;
 }
 
@@ -97,11 +161,30 @@ WalletTxStatus MakeWalletTxStatus(const CWallet& wallet, const CWalletTx& wtx)
         std::numeric_limits<int>::max();
     result.blocks_to_maturity = wallet.GetTxBlocksToMaturity(wtx);
     result.depth_in_main_chain = wallet.GetTxDepthInMainChain(wtx);
+    result.request_count = -1;
+
+    const auto request_count{wallet.mapRequestCount.find(wtx.GetHash())};
+    if (request_count != wallet.mapRequestCount.end()) {
+        result.request_count = request_count->second;
+    }
+
+    if (result.request_count == 0) {
+        if (const auto* confirmed{wtx.state<TxStateConfirmed>()}) {
+            const auto block_request_count{
+                wallet.mapRequestCount.find(confirmed->confirmed_block_hash.ToUint256())};
+            result.request_count =
+                block_request_count != wallet.mapRequestCount.end()
+                    ? block_request_count->second
+                    : 1;
+        }
+    }
+
     result.time_received = wtx.nTimeReceived;
     result.lock_time = wtx.GetTx()->nLockTime;
     result.is_trusted = CachedTxIsTrusted(wallet, wtx);
     result.is_abandoned = wtx.isAbandoned();
     result.is_coinbase = wtx.IsCoinBase();
+    result.is_coinstake = wtx.IsCoinStake();
     result.is_in_main_chain = wtx.isConfirmed();
     return result;
 }
@@ -487,6 +570,50 @@ public:
     }
     OutputType getDefaultAddressType() override { return m_wallet->m_default_address_type; }
     CAmount getDefaultMaxTxFee() override { return m_wallet->m_default_max_tx_fee; }
+    CAmount getLockedBalance() override { return m_wallet->GetLockedCoins(); }
+    CAmount getDelegatedBalance() override { return m_wallet->GetDelegatedBalance(); }
+    CAmount getColdStakingBalance() override { return m_wallet->GetColdStakingBalance(); }
+    bool getWalletUnlockStakingOnly() override
+    {
+        LOCK(m_wallet->cs_wallet);
+        return m_wallet->fWalletUnlockStaking;
+    }
+    void setWalletUnlockStakingOnly(bool unlock) override
+    {
+        LOCK(m_wallet->cs_wallet);
+        m_wallet->fWalletUnlockStaking = unlock;
+    }
+    bool isStakingActive() override
+    {
+        LOCK(m_wallet->cs_wallet);
+        return m_wallet->pStakerStatus != nullptr && m_wallet->pStakerStatus->IsActive();
+    }
+    bool getUseCustomFee() override
+    {
+        LOCK(m_wallet->cs_wallet);
+        return m_wallet->fUseCustomFee;
+    }
+    CAmount getCustomFee() override
+    {
+        LOCK(m_wallet->cs_wallet);
+        return m_wallet->nCustomFee;
+    }
+    bool setCustomFee(bool use_custom_fee, CAmount custom_fee) override
+    {
+        LOCK(m_wallet->cs_wallet);
+
+        WalletBatch batch{m_wallet->GetDatabase()};
+        if (!batch.WriteUseCustomFee(use_custom_fee)) {
+            return false;
+        }
+        if (!batch.WriteCustomFeeValue(custom_fee)) {
+            return false;
+        }
+
+        m_wallet->fUseCustomFee = use_custom_fee;
+        m_wallet->nCustomFee = custom_fee;
+        return true;
+    }
     void remove() override
     {
         RemoveWallet(m_context, m_wallet, /*load_on_start=*/false);
@@ -527,10 +654,11 @@ public:
 class WalletLoaderImpl : public WalletLoader
 {
 public:
-    WalletLoaderImpl(Chain& chain, ArgsManager& args)
+    WalletLoaderImpl(Chain& chain, ArgsManager& args, node::NodeContext& node_context)
     {
         m_context.chain = &chain;
         m_context.args = &args;
+        m_context.node_context = &node_context;
     }
     ~WalletLoaderImpl() override { stop(); }
 
@@ -652,8 +780,8 @@ public:
 namespace interfaces {
 std::unique_ptr<Wallet> MakeWallet(wallet::WalletContext& context, const std::shared_ptr<wallet::CWallet>& wallet) { return wallet ? std::make_unique<wallet::WalletImpl>(context, wallet) : nullptr; }
 
-std::unique_ptr<WalletLoader> MakeWalletLoader(Chain& chain, ArgsManager& args)
+std::unique_ptr<WalletLoader> MakeWalletLoader(Chain& chain, ArgsManager& args, node::NodeContext& node_context)
 {
-    return std::make_unique<wallet::WalletLoaderImpl>(chain, args);
+    return std::make_unique<wallet::WalletLoaderImpl>(chain, args, node_context);
 }
 } // namespace interfaces

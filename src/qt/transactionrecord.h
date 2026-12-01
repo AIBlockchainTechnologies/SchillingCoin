@@ -8,27 +8,21 @@
 #ifndef SCHILLINGCOIN_QT_TRANSACTIONRECORD_H
 #define SCHILLINGCOIN_QT_TRANSACTIONRECORD_H
 
-#include "consensus/amount.h"
-#include "optional.h"
-#include "script/script.h"
-#include "uint256.h"
+#include <consensus/amount.h>
+#include <interfaces/wallet.h>
+#include <primitives/transaction_identifier.h>
+#include <script/script.h>
+#include <uint256.h>
 
-#include <vector>
 #include <QString>
 
-class CWallet;
-class CWalletTx;
+#include <string>
+#include <vector>
 
 /** UI model for transaction status. The transaction status is the part of a transaction that will change over time.
  */
-class TransactionStatus
+struct TransactionStatus
 {
-public:
-    TransactionStatus() : countsForBalance(false), sortKey(""),
-                          matures_in(0), status(Offline), depth(0), open_for(0), cur_num_blocks(-1)
-    {
-    }
-
     enum Status {
         Confirmed, /**< Have 6 or more confirmations (normal tx) or fully mature (mined tx) **/
         /// Normal (sent/received) transactions
@@ -38,6 +32,7 @@ public:
         Unconfirmed,    /**< Not yet mined into a block **/
         Confirming,     /**< Confirmed, but waiting for the recommended number of confirmations **/
         Conflicted,     /**< Conflicts with other transaction or mempool **/
+        Abandoned,      /**< Abandoned from the wallet **/
         /// Generated (mined) transactions
         Immature,       /**< Mined but waiting for maturity */
         MaturesWarning, /**< Transaction will likely not mature because no nodes have confirmed */
@@ -45,26 +40,28 @@ public:
     };
 
     /// Transaction counts towards available balance
-    bool countsForBalance;
+    bool countsForBalance{false};
     /// Sorting key based on status
     std::string sortKey;
 
     /** @name Generated (mined) transactions
        @{*/
-    int matures_in;
+    int matures_in{0};
     /**@}*/
 
     /** @name Reported status
        @{*/
-    Status status;
-    qint64 depth;
-    qint64 open_for; /**< Timestamp if status==OpenUntilDate, otherwise number
-                      of additional blocks that need to be mined before
-                      finalization */
+    Status status{Unconfirmed};
+    qint64 depth{0};
+    qint64 open_for{0}; /**< Timestamp if status==OpenUntilDate, otherwise number
+                         of additional blocks that need to be mined before
+                         finalization */
     /**@}*/
 
-    /** Current number of blocks (to know whether cached status is still valid) */
-    int cur_num_blocks;
+    /** Current block hash (to know whether cached status is still valid) */
+    uint256 m_cur_block_hash{};
+
+    bool needsUpdate{false};
 };
 
 /** UI model for a transaction. A core transaction can be represented by multiple UI transactions if it has
@@ -99,35 +96,35 @@ public:
     };
 
     /** Number of confirmation recommended for accepting a transaction */
-    static const int RecommendedNumConfirmations = 6;
+    static constexpr int RecommendedNumConfirmations{6};
 
-    TransactionRecord(unsigned int size) : hash(), time(0), type(Other), address(""), debit(0), credit(0), size(size), idx(0)
+    explicit TransactionRecord(unsigned int size) : hash(), time(0), type(Other), address(""), debit(0), credit(0), size(size), idx(0)
     {
     }
 
-    TransactionRecord(uint256 hash, qint64 time, unsigned int size) : hash(hash), time(time), type(Other), address(""), debit(0),
+    TransactionRecord(Txid hash, qint64 time, unsigned int size) : hash(hash), time(time), type(Other), address(""), debit(0),
                                                    credit(0), size(size), idx(0)
     {
     }
 
-    TransactionRecord(uint256 hash, qint64 time, unsigned int size, Type type, const std::string& address, const CAmount& debit, const CAmount& credit) : hash(hash), time(time), type(type), address(address), debit(debit), credit(credit),
+    TransactionRecord(Txid hash, qint64 time, unsigned int size, Type type, const std::string& address, const CAmount& debit, const CAmount& credit) : hash(hash), time(time), type(type), address(address), debit(debit), credit(credit),
                                                                                                                                        size(size), idx(0)
     {
     }
 
-    /** Decompose CWallet transaction to model transaction records.
+    /** Decompose wallet transaction snapshot to model transaction records.
      */
-    static std::vector<TransactionRecord> decomposeTransaction(const CWallet* wallet, const CWalletTx& wtx);
+    static bool showTransaction();
+    static std::vector<TransactionRecord> decomposeTransaction(const interfaces::WalletTx& wtx);
 
     /// Helpers
-    static bool ExtractAddress(const CScript& scriptPubKey, bool fColdStake, std::string& addressStr);
-    static void loadHotOrColdStakeOrContract(const CWallet* wallet, const CWalletTx& wtx,
+    static void loadHotOrColdStakeOrContract(const interfaces::WalletTx& wtx,
                                             TransactionRecord& record, bool isContract = false);
-    static void loadUnlockColdStake(const CWallet* wallet, const CWalletTx& wtx, TransactionRecord& record);
+    static void loadUnlockColdStake(const interfaces::WalletTx& wtx, TransactionRecord& record);
 
     /** @name Immutable transaction attributes
       @{*/
-    uint256 hash;
+    Txid hash;
     qint64 time;
     Type type;
     std::string address;
@@ -153,11 +150,11 @@ public:
 
     /** Update status from core wallet tx.
      */
-    void updateStatus(const CWalletTx& wtx);
+    void updateStatus(const interfaces::WalletTxStatus& wtx, const uint256& block_hash, int numBlocks, int64_t block_time);
 
     /** Return whether a status update is needed.
      */
-    bool statusUpdateNeeded();
+    bool statusUpdateNeeded(const uint256& block_hash) const;
 
     /** Return transaction status
      */

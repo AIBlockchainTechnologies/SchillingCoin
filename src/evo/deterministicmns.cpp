@@ -22,6 +22,7 @@
 #include <stats/client.h>
 #include <uint256.h>
 #include <util/helpers.h>
+#include <util/log.h>
 
 #include <univalue.h>
 
@@ -294,9 +295,9 @@ void CDeterministicMNList::PoSePunish(const uint256& proTxHash, int penalty, boo
             newState->BanIfNotBanned(nHeight);
         }
         if (debugLogs) {
-            LogPrintf("CDeterministicMNList::%s -- %s MN %s at height %d, penalty %d->%d (max=%d)\n", __func__,
-                      newState->IsBanned() ? "banned" : "punished", proTxHash.ToString(), nHeight,
-                      dmn->pdmnState->nPoSePenalty, newState->nPoSePenalty, maxPenalty);
+            LogDebug(BCLog::MNPAYMENTS, "CDeterministicMNList::%s -- %s MN %s at height %d, penalty %d->%d (max=%d)\n", __func__,
+                     newState->IsBanned() ? "banned" : "punished", proTxHash.ToString(), nHeight,
+                     dmn->pdmnState->nPoSePenalty, newState->nPoSePenalty, maxPenalty);
         }
     }
     UpdateMN(proTxHash, newState);
@@ -723,8 +724,8 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block, gsl::not_null<co
                 return state.Error(msg);
             }
             mnListsCache.emplace(newList.GetBlockHash(), newList);
-            LogPrintf("CDeterministicMNManager::%s -- Wrote snapshot. nHeight=%d, mapCurMNs.allMNsCount=%d\n",
-                __func__, nHeight, newList.GetCounts().total());
+            LogInfo("CDeterministicMNManager::%s -- Wrote snapshot. nHeight=%d, mapCurMNs.allMNsCount=%d\n",
+                    __func__, nHeight, newList.GetCounts().total());
         }
 
         // apply platform unban for platform revive too, after all persistent
@@ -739,7 +740,7 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block, gsl::not_null<co
             if (!opt_proTx) continue; // should not happen but does not matter
 
             if (!m_mn_metaman.ResetPlatformBan(opt_proTx->proTxHash, nHeight)) {
-                LogPrint(BCLog::LLMQ, "%s -- MN %s is failed to Platform revived at height %d\n", __func__,
+                LogDebug(BCLog::LLMQ, "%s -- MN %s is failed to Platform revived at height %d\n", __func__,
                          opt_proTx->proTxHash.ToString(), nHeight);
             }
         }
@@ -748,7 +749,7 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block, gsl::not_null<co
         mnListDiffsCache.emplace(pindex->GetBlockHash(), diff);
         mnListsCache.emplace(newList.GetBlockHash(), newList);
     } catch (const std::exception& e) {
-        LogPrintf("CDeterministicMNManager::%s -- internal error: %s\n", __func__, e.what());
+        LogError("CDeterministicMNManager::%s -- internal error: %s\n", __func__, e.what());
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "failed-dmn-block");
     }
 
@@ -764,11 +765,11 @@ bool CDeterministicMNManager::ProcessBlock(const CBlock& block, gsl::not_null<co
 
     if (nHeight == consensusParams.DIP0003EnforcementHeight) {
         if (!consensusParams.DIP0003EnforcementHash.IsNull() && consensusParams.DIP0003EnforcementHash != pindex->GetBlockHash()) {
-            LogPrintf("CDeterministicMNManager::%s -- DIP3 enforcement block has wrong hash: hash=%s, expected=%s, nHeight=%d\n", __func__,
-                    pindex->GetBlockHash().ToString(), consensusParams.DIP0003EnforcementHash.ToString(), nHeight);
+            LogError("CDeterministicMNManager::%s -- DIP3 enforcement block has wrong hash: hash=%s, expected=%s, nHeight=%d\n", __func__,
+                     pindex->GetBlockHash().ToString(), consensusParams.DIP0003EnforcementHash.ToString(), nHeight);
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-dip3-enf-block");
         }
-        LogPrintf("CDeterministicMNManager::%s -- DIP3 is enforced now. nHeight=%d\n", __func__, nHeight);
+        LogInfo("CDeterministicMNManager::%s -- DIP3 is enforced now. nHeight=%d\n", __func__, nHeight);
     }
     return true;
 }
@@ -802,7 +803,7 @@ bool CDeterministicMNManager::UndoBlock(gsl::not_null<const CBlockIndex*> pindex
 
     const auto& consensusParams = Params().GetConsensus();
     if (nHeight == consensusParams.DIP0003EnforcementHeight) {
-        LogPrintf("CDeterministicMNManager::%s -- DIP3 is not enforced anymore. nHeight=%d\n", __func__, nHeight);
+        LogInfo("CDeterministicMNManager::%s -- DIP3 is not enforced anymore. nHeight=%d\n", __func__, nHeight);
     }
 
     return true;
@@ -875,7 +876,7 @@ CDeterministicMNList CDeterministicMNManager::GetListForBlockInternal(gsl::not_n
             m_initial_snapshot_index = pindex;
             snapshot = CDeterministicMNList(pindex->GetBlockHash(), pindex->nHeight, 0);
             mnListsCache.emplace(pindex->GetBlockHash(), snapshot);
-            LogPrintf("CDeterministicMNManager::%s -- initial snapshot. blockHash=%s nHeight=%d\n",
+            LogInfo("CDeterministicMNManager::%s -- initial snapshot. blockHash=%s nHeight=%d\n",
                     __func__, snapshot.GetBlockHash().ToString(), snapshot.GetHeight());
             break;
         }
@@ -1022,13 +1023,13 @@ bool CDeterministicMNManager::IsMigrationRequired() const
     if (pcursor->Valid()) {
         decltype(start) k;
         if (pcursor->GetKey(k) && std::get<0>(k) == DB_LIST_DIFF_LEGACY) {
-            LogPrintf("CDeterministicMNManager::%s -- Migration to nVersion-first format is needed\n", __func__);
+            LogInfo("CDeterministicMNManager::%s -- Migration to nVersion-first format is needed\n", __func__);
             pcursor.reset();
             return true;
         }
     }
 
-    LogPrintf("CDeterministicMNManager::%s -- Migration to nVersion-first format is not needed\n", __func__);
+    LogInfo("CDeterministicMNManager::%s -- Migration to nVersion-first format is not needed\n", __func__);
     pcursor.reset();
     return false; // No legacy format found
 }
@@ -1040,7 +1041,7 @@ bool CDeterministicMNManager::MigrateLegacyDiffs(const CBlockIndex* const tip_in
 
     AssertLockHeld(::cs_main);
 
-    LogPrintf("CDeterministicMNManager::%s -- Starting migration to nVersion-first format\n", __func__);
+    LogInfo("CDeterministicMNManager::%s -- Starting migration to nVersion-first format\n", __func__);
 
     std::vector<const CBlockIndex*> keys_to_erase;
 
@@ -1108,34 +1109,34 @@ bool CDeterministicMNManager::MigrateLegacyDiffs(const CBlockIndex* const tip_in
         keys_to_erase.push_back(current_index);
 
         if (batch.SizeEstimate() >= (1 << 24)) {
-            LogPrintf("CDeterministicMNManager::%s -- Writing new diffs, height=%d...\n", __func__, current_height);
+            LogInfo("CDeterministicMNManager::%s -- Writing new diffs, height=%d...\n", __func__, current_height);
             m_evoDb.GetRawDB().WriteBatch(batch);
             batch.Clear();
         }
     }
     pcursor.reset();
 
-    LogPrintf("CDeterministicMNManager::%s -- Writing new diffs, height=%d...\n", __func__, tip_index->nHeight);
+    LogInfo("CDeterministicMNManager::%s -- Writing new diffs, height=%d...\n", __func__, tip_index->nHeight);
     m_evoDb.GetRawDB().WriteBatch(batch);
     batch.Clear();
-    LogPrintf("CDeterministicMNManager::%s -- Wrote %d new diffs\n", __func__, keys_to_erase.size());
+    LogInfo("CDeterministicMNManager::%s -- Wrote %d new diffs\n", __func__, keys_to_erase.size());
 
     // Delete all found legacy format entries
     for (const auto& index : keys_to_erase) {
         batch.Erase(std::make_pair(DB_LIST_DIFF_LEGACY, index->GetBlockHash()));
 
         if (batch.SizeEstimate() >= (1 << 24)) {
-            LogPrintf("CDeterministicMNManager::%s -- Erasing found legacy diffs, height=%d...\n", __func__,
-                      index->nHeight);
+            LogInfo("CDeterministicMNManager::%s -- Erasing found legacy diffs, height=%d...\n", __func__,
+                    index->nHeight);
             m_evoDb.GetRawDB().WriteBatch(batch);
             batch.Clear();
         }
     }
 
-    LogPrintf("CDeterministicMNManager::%s -- Erasing found legacy diffs, height=%d...\n", __func__, tip_index->nHeight);
+    LogInfo("CDeterministicMNManager::%s -- Erasing found legacy diffs, height=%d...\n", __func__, tip_index->nHeight);
     m_evoDb.GetRawDB().WriteBatch(batch);
     batch.Clear();
-    LogPrintf("CDeterministicMNManager::%s -- Erased %d found legacy diffs\n", __func__, keys_to_erase.size());
+    LogInfo("CDeterministicMNManager::%s -- Erased %d found legacy diffs\n", __func__, keys_to_erase.size());
 
     // Delete all dangling legacy format entries
     std::unique_ptr<CDBIterator> pcursor_dangling{m_evoDb.GetRawDB().NewIterator()};
@@ -1147,8 +1148,8 @@ bool CDeterministicMNManager::MigrateLegacyDiffs(const CBlockIndex* const tip_in
         if (!pcursor_dangling->GetKey(key) || std::get<0>(key) != DB_LIST_DIFF_LEGACY) {
             break;
         }
-        LogPrintf("CDeterministicMNManager::%s -- Erasing dangling legacy diff, hash=%s\n", __func__,
-                  std::get<1>(key).ToString());
+        LogInfo("CDeterministicMNManager::%s -- Erasing dangling legacy diff, hash=%s\n", __func__,
+                std::get<1>(key).ToString());
         batch.Erase(std::make_pair(DB_LIST_DIFF_LEGACY, std::get<1>(key)));
         pcursor_dangling->Next();
         ++count;
@@ -1157,14 +1158,14 @@ bool CDeterministicMNManager::MigrateLegacyDiffs(const CBlockIndex* const tip_in
 
     m_evoDb.GetRawDB().WriteBatch(batch);
     batch.Clear();
-    LogPrintf("CDeterministicMNManager::%s -- Erased %d dangling legacy diffs\n", __func__, count);
+    LogInfo("CDeterministicMNManager::%s -- Erased %d dangling legacy diffs\n", __func__, count);
 
-    LogPrintf("CDeterministicMNManager::%s -- Compacting database...\n", __func__);
+    LogInfo("CDeterministicMNManager::%s -- Compacting database...\n", __func__);
     m_evoDb.GetRawDB().CompactFull();
 
     // flush it to disk
     if (!m_evoDb.CommitRootTransaction()) {
-        LogPrintf("CDeterministicMNManager::%s -- Failed to commit to evoDB\n", __func__);
+        LogError("CDeterministicMNManager::%s -- Failed to commit to evoDB\n", __func__);
         return false;
     }
 
@@ -1173,8 +1174,8 @@ bool CDeterministicMNManager::MigrateLegacyDiffs(const CBlockIndex* const tip_in
     mnListsCache.clear();
     mnListDiffsCache.clear();
 
-    LogPrintf("CDeterministicMNManager::%s -- Successfully migrated %d diffs to nVersion-first format\n", __func__,
-              keys_to_erase.size());
+    LogInfo("CDeterministicMNManager::%s -- Successfully migrated %d diffs to nVersion-first format\n", __func__,
+            keys_to_erase.size());
 
     return true;
 }
@@ -1196,8 +1197,8 @@ CDeterministicMNManager::RecalcDiffsResult CDeterministicMNManager::RecalculateA
                                                            stop_index->nHeight, consensus_params.DIP0003Height));
             return result;
         }
-        LogPrintf("CDeterministicMNManager::%s -- Clamped start height from %d to DIP0003 activation height %d\n",
-                  __func__, result.start_height, consensus_params.DIP0003Height);
+        LogInfo("CDeterministicMNManager::%s -- Clamped start height from %d to DIP0003 activation height %d\n",
+                __func__, result.start_height, consensus_params.DIP0003Height);
         // Update result to reflect the clamped start height
         result.start_height = start_index->nHeight;
     }
@@ -1215,8 +1216,8 @@ CDeterministicMNManager::RecalcDiffsResult CDeterministicMNManager::RecalculateA
         return result;
     }
 
-    LogPrintf("CDeterministicMNManager::%s -- Processing %d snapshot pairs between heights %d and %d\n", __func__,
-              snapshot_blocks.size() - 1, result.start_height, result.stop_height);
+    LogInfo("CDeterministicMNManager::%s -- Processing %d snapshot pairs between heights %d and %d\n", __func__,
+            snapshot_blocks.size() - 1, result.start_height, result.stop_height);
 
     // Storage for recalculated diffs if we plan to repair
     std::vector<std::pair<uint256, CDeterministicMNListDiff>> recalculated_diffs;
@@ -1240,8 +1241,8 @@ CDeterministicMNManager::RecalcDiffsResult CDeterministicMNManager::RecalculateA
             if (from_index->nHeight == consensus_params.DIP0003Height) {
                 // Create an empty initial snapshot (matching what GetListForBlockInternal does)
                 from_snapshot = CDeterministicMNList(from_index->GetBlockHash(), from_index->nHeight, 0);
-                LogPrintf("CDeterministicMNManager::%s -- Using empty initial snapshot at DIP0003 height %d\n",
-                          __func__, from_index->nHeight);
+                LogInfo("CDeterministicMNManager::%s -- Using empty initial snapshot at DIP0003 height %d\n",
+                        __func__, from_index->nHeight);
             } else {
                 // Any other missing snapshot is critical corruption beyond our repair capability
                 result.verification_errors.push_back(strprintf("CRITICAL: Snapshot missing at height %d. "
@@ -1259,8 +1260,8 @@ CDeterministicMNManager::RecalcDiffsResult CDeterministicMNManager::RecalculateA
 
         // Log progress periodically (every 100 snapshot pairs) to avoid spam
         if (i % 100 == 0) {
-            LogPrintf("CDeterministicMNManager::%s -- Progress: verifying snapshot pair %d/%d (heights %d-%d)\n",
-                      __func__, i + 1, snapshot_blocks.size() - 1, from_index->nHeight, to_index->nHeight);
+            LogInfo("CDeterministicMNManager::%s -- Progress: verifying snapshot pair %d/%d (heights %d-%d)\n",
+                    __func__, i + 1, snapshot_blocks.size() - 1, from_index->nHeight, to_index->nHeight);
         }
 
         // Verify this snapshot pair
@@ -1297,7 +1298,7 @@ void CDeterministicMNManager::CompleteRepair()
     dbTx->Commit();
     // flush it to disk
     if (!m_evoDb.CommitRootTransaction()) {
-        LogPrintf("CDeterministicMNManager::%s -- Failed to commit to evoDB\n", __func__);
+        LogError("CDeterministicMNManager::%s -- Failed to commit to evoDB\n", __func__);
         assert(false);
     }
 }
@@ -1405,8 +1406,8 @@ std::vector<std::pair<uint256, CDeterministicMNListDiff>> CDeterministicMNManage
     std::vector<std::pair<uint256, CDeterministicMNListDiff>> temp_diffs;
     temp_diffs.reserve(to_index->nHeight - from_index->nHeight);
 
-    LogPrintf("CDeterministicMNManager::%s -- Repairing: recalculating diffs between snapshots at heights %d and %d\n",
-              __func__, from_index->nHeight, to_index->nHeight);
+    LogInfo("CDeterministicMNManager::%s -- Repairing: recalculating diffs between snapshots at heights %d and %d\n",
+            __func__, from_index->nHeight, to_index->nHeight);
 
     try {
         for (int nHeight = from_index->nHeight + 1; nHeight <= to_index->nHeight; ++nHeight) {
@@ -1453,8 +1454,8 @@ std::vector<std::pair<uint256, CDeterministicMNListDiff>> CDeterministicMNManage
 
         // Verify that applying all diffs results in the target snapshot
         if (current_list.IsEqual(to_snapshot)) {
-            LogPrintf("CDeterministicMNManager::%s -- Successfully recalculated %d diffs between heights %d and %d\n",
-                      __func__, temp_diffs.size(), from_index->nHeight, to_index->nHeight);
+            LogInfo("CDeterministicMNManager::%s -- Successfully recalculated %d diffs between heights %d and %d\n",
+                    __func__, temp_diffs.size(), from_index->nHeight, to_index->nHeight);
             return temp_diffs; // Success - return recalculated diffs
         } else {
             result.repair_errors.push_back(
@@ -1483,8 +1484,8 @@ void CDeterministicMNManager::WriteRepairedDiffs(
     const size_t BATCH_SIZE_THRESHOLD = 1 << 24; // 16MB
     size_t diffs_written = 0;
 
-    LogPrintf("CDeterministicMNManager::%s -- Writing %d repaired diffs to database...\n",
-              __func__, recalculated_diffs.size());
+    LogInfo("CDeterministicMNManager::%s -- Writing %d repaired diffs to database...\n",
+            __func__, recalculated_diffs.size());
 
     for (const auto& [block_hash, diff] : recalculated_diffs) {
         batch.Write(std::make_pair(DB_LIST_DIFF, block_hash), diff);
@@ -1492,8 +1493,8 @@ void CDeterministicMNManager::WriteRepairedDiffs(
 
         // Write batch when it gets too large
         if (batch.SizeEstimate() >= BATCH_SIZE_THRESHOLD) {
-            LogPrintf("CDeterministicMNManager::%s -- Flushing batch (%d diffs written so far)...\n",
-                      __func__, diffs_written);
+            LogInfo("CDeterministicMNManager::%s -- Flushing batch (%d diffs written so far)...\n",
+                    __func__, diffs_written);
             m_evoDb.GetRawDB().WriteBatch(batch);
             batch.Clear();
         }
@@ -1501,7 +1502,7 @@ void CDeterministicMNManager::WriteRepairedDiffs(
 
     // Write any remaining diffs in the batch
     if (batch.SizeEstimate() > 0) {
-        LogPrintf("CDeterministicMNManager::%s -- Writing final batch...\n", __func__);
+        LogInfo("CDeterministicMNManager::%s -- Writing final batch...\n", __func__);
         m_evoDb.GetRawDB().WriteBatch(batch);
         batch.Clear();
     }
@@ -1514,6 +1515,6 @@ void CDeterministicMNManager::WriteRepairedDiffs(
         mnListsCache.erase(block_hash);
     }
 
-    LogPrintf("CDeterministicMNManager::%s -- Successfully repaired %d diffs (caches cleared)\n", __func__,
-              recalculated_diffs.size());
+    LogInfo("CDeterministicMNManager::%s -- Successfully repaired %d diffs (caches cleared)\n", __func__,
+            recalculated_diffs.size());
 }

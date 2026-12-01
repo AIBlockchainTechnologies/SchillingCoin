@@ -9,6 +9,8 @@
 
 #include "consensus/amount.h"
 #include "askpassphrasedialog.h"
+#include "netaddress.h"
+#include "node/connection_types.h"
 
 #include <QEvent>
 #include <QHeaderView>
@@ -20,6 +22,8 @@
 #include <QTableWidget>
 
 #include <boost/filesystem.hpp>
+
+#include <chrono>
 
 class QValidatedLineEdit;
 class SendCoinsRecipient;
@@ -238,17 +242,28 @@ boost::filesystem::path qstringToBoostPath(const QString& path);
 /* Convert OS specific boost path to QString through UTF-8 */
 QString boostPathToQString(const boost::filesystem::path& path);
 
-/* Convert seconds into a QString with days, hours, mins, secs */
-QString formatDurationStr(int secs);
+/** Convert enum Network to QString */
+QString NetworkToQString(Network net);
 
-/* Format CNodeStats.nServices bitmask into a user-readable string */
+/** Convert enum ConnectionType to QString */
+QString ConnectionTypeToQString(ConnectionType conn_type, bool prepend_direction);
+
+/** Convert seconds into a QString with days, hours, mins, secs */
+QString formatDurationStr(std::chrono::seconds dur);
+
+/** Convert peer connection time to a QString denominated in the most relevant unit. */
+QString FormatPeerAge(std::chrono::seconds time_connected);
+
+/** Format CNodeStats.nServices bitmask into a user-readable string */
 QString formatServicesStr(quint64 mask);
 
-/* Format a CNodeCombinedStats.dPingTime into a user-readable string or display N/A, if 0*/
-QString formatPingTime(double dPingTime);
+/** Format a CNodeStats.m_last_ping_time into a user-readable string or display N/A, if 0 */
+QString formatPingTime(std::chrono::microseconds ping_time);
 
-/* Format a CNodeCombinedStats.nTimeOffset into a user-readable string. */
+/** Format a CNodeCombinedStats.nTimeOffset into a user-readable string */
 QString formatTimeOffset(int64_t nTimeOffset);
+
+QString formatBytes(uint64_t bytes);
 
 #if defined(Q_OS_MAC)
     // workaround for Qt OSX Bug:

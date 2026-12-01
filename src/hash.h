@@ -245,7 +245,7 @@ class HashWriter
 private:
     CSHA256 ctx;
 public:
-    void write(Span<const std::byte> src)
+    void write(std::span<const std::byte> src)
     {
         ctx.Write(UCharCast(src.data()), src.size());
     }
@@ -306,7 +306,7 @@ private:
     Source* source;
 public:
     explicit CHashVerifier(Source* source_) : CHashWriter(source_->GetType(), source_->GetVersion()), source(source_) {}
-    void read(Span<std::byte> dst)
+    void read(std::span<std::byte> dst)
     {
         source->read(dst);
         this->write(dst);
@@ -336,7 +336,7 @@ private:
     Source& m_source;
 public:
     explicit HashedSourceWriter(Source& source LIFETIMEBOUND) : CHashWriter{source.GetType(), source.GetVersion()}, m_source{source} {}
-    void write(Span<const std::byte> src)
+    void write(std::span<const std::byte> src)
     {
         m_source.write(src);
         CHashWriter::write(src);

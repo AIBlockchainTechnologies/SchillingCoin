@@ -10,6 +10,7 @@
 #include <llmq/blockprocessor.h>
 #include <llmq/commitment.h>
 #include <llmq/quorumsman.h>
+#include <util/log.h>
 #include <util/std23.h>
 
 #include <chainparams.h>
@@ -80,8 +81,8 @@ bool CSimplifiedMNListDiff::BuildQuorumChainlockInfo(const llmq::CQuorumManager&
         // to build any further.
         auto quorum = qman.GetQuorum(e.llmqType, e.quorumHash);
         if (!quorum) {
-            LogPrintf("%s: ERROR! Unexpected missing quorum with llmqType=%d, quorumHash=%s\n", __func__,
-                      std23::to_underlying(e.llmqType), e.quorumHash.ToString());
+            LogError("Unexpected missing quorum with llmqType=%d, quorumHash=%s",
+                     std23::to_underlying(e.llmqType), e.quorumHash.ToString());
             return false;
         }
 

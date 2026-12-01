@@ -86,6 +86,7 @@
 #include <util/fs_helpers.h>
 #include <util/moneystr.h>
 #include <util/result.h>
+#include <util/signalinterrupt.h>
 #include <util/strencodings.h>
 #include <util/string.h>
 #include <util/syserror.h>
@@ -233,6 +234,27 @@ static void RemovePidFile(const ArgsManager& args)
         std::string msg{error ? error.message() : "File does not exist"};
         LogWarning("Unable to remove PID file (%s): %s", fs::PathToString(pid_path), msg);
     }
+}
+
+static std::optional<util::SignalInterrupt> g_shutdown;
+
+void InitContext(NodeContext& node)
+{
+    assert(!g_shutdown);
+    g_shutdown.emplace();
+
+    node.args = &gArgs;
+    node.shutdown_signal = &*g_shutdown;
+    node.shutdown_request = [&node] {
+        assert(node.shutdown_signal);
+        if (!(*node.shutdown_signal)()) return false;
+        return true;
+    };
+}
+
+bool ShutdownRequested(node::NodeContext& node)
+{
+    return bool{*Assert(node.shutdown_signal)};
 }
 
 //////////////////////////////////////////////////////////////////////////////

@@ -2094,15 +2094,30 @@ UniValue listtransactions(const JSONRPCRequest& request)
 
     UniValue ret(UniValue::VARR);
 
-    const CWallet::TxItems & txOrdered = pwalletMain->wtxOrdered;
+    typedef std::pair<CWalletTx*, const CAccountingEntry*> OrderedItem;
+    typedef std::multimap<int64_t, OrderedItem> OrderedItems;
+    OrderedItems orderedItems;
+
+    for (const auto& item : pwalletMain->wtxOrdered) {
+        orderedItems.insert(std::make_pair(
+            item.first,
+            OrderedItem(item.second, nullptr)));
+    }
+
+    for (const CAccountingEntry& entry : pwalletMain->laccentries) {
+        orderedItems.insert(std::make_pair(
+            entry.nOrderPos,
+            OrderedItem(nullptr, &entry)));
+    }
 
     // iterate backwards until we have nCount items to return:
-    for (CWallet::TxItems::const_reverse_iterator it = txOrdered.rbegin(); it != txOrdered.rend(); ++it) {
-        CWalletTx* const pwtx = (*it).second.first;
-        if (pwtx != 0)
+    for (OrderedItems::const_reverse_iterator it = orderedItems.rbegin(); it != orderedItems.rend(); ++it) {
+        CWalletTx* const pwtx = it->second.first;
+        if (pwtx != nullptr)
             ListTransactions(*pwtx, strAccount, 0, true, ret, filter);
-        CAccountingEntry* const pacentry = (*it).second.second;
-        if (pacentry != 0)
+
+        const CAccountingEntry* const pacentry = it->second.second;
+        if (pacentry != nullptr)
             AcentryToJSON(*pacentry, strAccount, ret);
 
         if ((int)ret.size() >= (nCount + nFrom)) break;

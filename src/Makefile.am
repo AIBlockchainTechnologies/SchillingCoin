@@ -327,6 +327,7 @@ SCHILLINGCOIN_CORE_H = \
   util/readwritefile.h \
   util/serfloat.h \
   util/settings.h \
+  util/btcsignals.h \
   util/signalinterrupt.h \
   util/sock.h \
   util/stdmutex.h \
@@ -635,6 +636,7 @@ libschillingcoin_wallet_a_SOURCES = \
   wallet/load.cpp \
   wallet/receive.cpp \
   wallet/rpc/coins.cpp \
+  wallet/rpc/spend.cpp \
   wallet/rpc/signmessage.cpp \
   wallet/rpc/util.cpp \
   wallet/rpc/wallet.cpp \
@@ -988,7 +990,7 @@ nodist_libschillingcoin_util_a_SOURCES = $(srcdir)/obj/build.h
 #
 
 # schillingcoind binary #
-schillingcoind_SOURCES = schillingcoind.cpp init/bitcoind.cpp
+schillingcoind_SOURCES = schillingcoind.cpp init/schillingcoind.cpp
 schillingcoind_CPPFLAGS = $(AM_CPPFLAGS) $(SCHILLINGCOIN_INCLUDES)
 schillingcoind_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 schillingcoind_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS)

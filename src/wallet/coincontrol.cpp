@@ -52,19 +52,43 @@ bool CCoinControl::IsSelected(const COutPoint& output) const
     return m_selected.count(output) > 0;
 }
 
+bool CCoinControl::IsExternalSelected(const COutPoint& output) const
+{
+    return m_external_txouts.count(output) > 0;
+}
+
+std::optional<CTxOut> CCoinControl::GetExternalOutput(const COutPoint& outpoint) const
+{
+    const auto it = m_external_txouts.find(outpoint);
+    if (it == m_external_txouts.end()) {
+        return std::nullopt;
+    }
+    return it->second;
+}
+
 void CCoinControl::Select(const COutPoint& output)
 {
     m_selected.insert(output);
 }
 
+void CCoinControl::SelectExternal(const COutPoint& outpoint, const CTxOut& txout)
+{
+    m_selected.insert(outpoint);
+    m_external_txouts.emplace(outpoint, txout);
+}
+
 void CCoinControl::UnSelect(const COutPoint& output)
 {
     m_selected.erase(output);
+    m_external_txouts.erase(output);
+    m_input_weights.erase(output);
 }
 
 void CCoinControl::UnSelectAll()
 {
     m_selected.clear();
+    m_external_txouts.clear();
+    m_input_weights.clear();
 }
 
 void CCoinControl::ListSelected(std::vector<COutPoint>& outpoints) const
@@ -80,4 +104,21 @@ unsigned int CCoinControl::QuantitySelected() const
 void CCoinControl::SetSelection(const std::set<COutPoint>& selected)
 {
     m_selected = selected;
+}
+
+void CCoinControl::SetInputWeight(const COutPoint& outpoint, int64_t weight)
+{
+    m_input_weights[outpoint] = weight;
+}
+
+bool CCoinControl::HasInputWeight(const COutPoint& outpoint) const
+{
+    return m_input_weights.count(outpoint) > 0;
+}
+
+int64_t CCoinControl::GetInputWeight(const COutPoint& outpoint) const
+{
+    const auto it = m_input_weights.find(outpoint);
+    assert(it != m_input_weights.end());
+    return it->second;
 }

@@ -1,4 +1,5 @@
 // Copyright (c) 2021-2025 The Dash Core developers
+// Copyright (c) 2026 The SchillingCoin developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -12,6 +13,7 @@
 #include <llmq/signhash.h>
 #include <node/blockstorage.h>
 #include <shutdown.h>
+#include <util/log.h>
 #include <util/std23.h>
 
 #include <chain.h>
@@ -79,8 +81,8 @@ CMNHFManager::Signals CMNHFManager::GetSignalsStage(const CBlockIndex* const pin
             if (deployment.bit != signal.first) continue;
             if (signal_time < deployment.nStartTime) {
                 // new deployment is using the same bit as the old one
-                LogPrintf("CMNHFManager::GetSignalsStage: mnhf signal bit=%d height:%d is expired at height=%d\n",
-                          signal.first, signal.second, height);
+                LogDebug(BCLog::EHF, "CMNHFManager::GetSignalsStage: mnhf signal bit=%d height:%d is expired at height=%d\n",
+                         signal.first, signal.second, height);
                 expired = true;
             }
         }
@@ -220,7 +222,7 @@ std::optional<CMNHFManager::Signals> CMNHFManager::ProcessBlock(const CBlock& bl
             if (!fJustCheck) {
                 AddToCache(signals, pindex);
             }
-            LogPrint(BCLog::EHF, "CMNHFManager::ProcessBlock: no new signals; number of known signals: %d\n", signals.size());
+            LogDebug(BCLog::EHF, "CMNHFManager::ProcessBlock: no new signals; number of known signals: %d\n", signals.size());
             return signals;
         }
 
@@ -228,7 +230,7 @@ std::optional<CMNHFManager::Signals> CMNHFManager::ProcessBlock(const CBlock& bl
 
         // Extra validation of signals to be sure that it can succeed
         for (const auto& versionBit : new_signals) {
-            LogPrintf("CMNHFManager::ProcessBlock: add mnhf bit=%d block:%s number of known signals:%lld\n", versionBit, pindex->GetBlockHash().ToString(), signals.size());
+            LogDebug(BCLog::EHF, "CMNHFManager::ProcessBlock: add mnhf bit=%d block:%s number of known signals:%lld\n", versionBit, pindex->GetBlockHash().ToString(), signals.size());
             if (signals.find(versionBit) != signals.end()) {
                 state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-mnhf-duplicate");
                 return std::nullopt;
@@ -255,7 +257,7 @@ std::optional<CMNHFManager::Signals> CMNHFManager::ProcessBlock(const CBlock& bl
         state.Error(e.what());
         return std::nullopt;
     } catch (const std::exception& e) {
-        LogPrintf("CMNHFManager::ProcessBlock -- failed: %s\n", e.what());
+        LogError("CMNHFManager::ProcessBlock -- failed: %s\n", e.what());
         state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "failed-proc-mnhf-inblock");
         return std::nullopt;
     }
@@ -266,7 +268,7 @@ bool CMNHFManager::UndoBlock(const CBlock& block, const CBlockIndex* const pinde
     std::vector<uint8_t> excluded_signals;
     BlockValidationState state;
     if (!extractSignals(block, excluded_signals, state)) {
-        LogPrintf("CMNHFManager::%s: failed to extract signals\n", __func__);
+        LogError("CMNHFManager::%s: failed to extract signals\n", __func__);
         return false;
     }
     if (excluded_signals.empty()) {
@@ -275,7 +277,7 @@ bool CMNHFManager::UndoBlock(const CBlock& block, const CBlockIndex* const pinde
 
     const Signals signals = GetForBlock(pindex);
     for (const auto& versionBit : excluded_signals) {
-        LogPrintf("%s: exclude mnhf bit=%d block:%s number of known signals:%lld\n", __func__, versionBit, pindex->GetBlockHash().ToString(), signals.size());
+        LogDebug(BCLog::EHF, "%s: exclude mnhf bit=%d block:%s number of known signals:%lld\n", __func__, versionBit, pindex->GetBlockHash().ToString(), signals.size());
         assert(signals.find(versionBit) != signals.end());
     }
 
@@ -297,7 +299,7 @@ CMNHFManager::Signals CMNHFManager::GetForBlock(const CBlockIndex* pindex)
     while (!to_calculate.empty()) {
         const CBlockIndex* pindex_top{to_calculate.top()};
         if (pindex_top->nHeight % 1000 == 0) {
-            LogPrintf("re-index EHF signals at block %d\n", pindex_top->nHeight);
+            LogInfo("re-index EHF signals at block %d\n", pindex_top->nHeight);
         }
         CBlock block;
         if (!ReadBlockFromDisk(block, pindex_top, m_consensus_params)) {
@@ -306,7 +308,7 @@ CMNHFManager::Signals CMNHFManager::GetForBlock(const CBlockIndex* pindex)
         BlockValidationState state;
         signalsTmp = ProcessBlock(block, pindex_top, false, state);
         if (!signalsTmp.has_value()) {
-            LogPrintf("%s: process block failed due to %s\n", __func__, state.ToString());
+            LogError("%s: process block failed due to %s\n", __func__, state.ToString());
             if (state.IsError()) {
                 // Preserve the EvoDB-inconsistency classification so callers'
                 // typed catches do not misreport this as a consensus failure.
@@ -402,7 +404,7 @@ bool CMNHFManager::ForceSignalDBUpdate(const CBlockIndex* tip)
     dbTx->Commit();
     // flush it to disk
     if (!m_evoDb.CommitRootTransaction()) {
-        LogPrintf("CMNHFManager::%s -- failed to commit to evoDB\n", __func__);
+        LogError("CMNHFManager::%s -- failed to commit to evoDB\n", __func__);
         return false;
     }
     return true;

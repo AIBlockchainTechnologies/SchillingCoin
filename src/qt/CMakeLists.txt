@@ -82,6 +82,7 @@ SET(QT_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/optionsdialog.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/optionsmodel.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/peertablemodel.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/peertablesortproxy.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/platformstyle.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/qvalidatedlineedit.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/qvaluecombobox.cpp
@@ -99,10 +100,15 @@ SET(QT_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/openuridialog.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/paymentserver.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/recentrequeststablemodel.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/createwalletdialog.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/createwalletdialog.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/sendcoinsrecipient.h
         ${CMAKE_CURRENT_SOURCE_DIR}/transactiondesc.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/transactionfilterproxy.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/transactionrecord.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/transactiontablemodel.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/walletcontroller.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/walletcontroller.h
         ${CMAKE_CURRENT_SOURCE_DIR}/walletmodel.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/walletmodeltransaction.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/zschcontroldialog.cpp
@@ -210,7 +216,7 @@ add_custom_target(translations_target ALL DEPENDS ${QM})
 QT5_ADD_RESOURCES(QRC_RESOURCE schillingcoin.qrc)
 QT5_ADD_RESOURCES(QRC_LOCALE_RESOURCE schillingcoin_locale.qrc)
 
-add_executable(schillingcoin-qt schillingcoin.cpp ${QM} ${QRC_RESOURCE} ${QRC_LOCALE_RESOURCE})
+add_executable(schillingcoin-qt schillingcoin.cpp ../init/schillingcoin-qt.cpp ${QM} ${QRC_RESOURCE} ${QRC_LOCALE_RESOURCE})
 add_dependencies(schillingcoin-qt translations_target libunivalue libsecp256k1 leveldb leveldb_sse42 memenv)
 target_include_directories(schillingcoin-qt PUBLIC ${ENDIAN_INCLUDES})
 target_link_libraries(schillingcoin-qt

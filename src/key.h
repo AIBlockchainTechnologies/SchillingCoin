@@ -1,6 +1,7 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2022 The Bitcoin Core developers
 // Copyright (c) 2017 The Zcash developers
+// Copyright (c) 2026 The SchillingCoin developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -14,7 +15,6 @@
 
 #include <stdexcept>
 #include <vector>
-
 
 /**
  * CPrivKey is a serialized private key, with all parameters included
@@ -58,6 +58,7 @@ private:
     //! Check whether the 32-byte array pointed to by vch is valid keydata.
     bool static Check(const unsigned char* vch);
 
+public:
     void MakeKeyData()
     {
         if (!keydata) keydata = make_secure_unique<KeyType>();
@@ -68,7 +69,6 @@ private:
         keydata.reset();
     }
 
-public:
     CKey() noexcept = default;
     CKey(CKey&&) noexcept = default;
     CKey& operator=(CKey&&) noexcept = default;

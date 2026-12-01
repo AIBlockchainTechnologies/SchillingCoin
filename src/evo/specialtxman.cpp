@@ -27,6 +27,7 @@
 #include <deploymentstatus.h>
 #include <hash.h>
 #include <primitives/block.h>
+#include <util/log.h>
 #include <util/system.h>
 
 static bool AddNetInfoEntries(const std::shared_ptr<NetInfoInterface>& net_info, NetInfoPurpose purpose,
@@ -260,7 +261,7 @@ bool CSpecialTxProcessor::CheckSpecialTxInner(const CChain* chain, const CTransa
                            CheckMNHFTx(m_blockman, m_qman, tx, pindexPrev, state);
         }
     } catch (const std::exception& e) {
-        LogPrintf("%s -- failed: %s\n", __func__, e.what());
+        LogError("%s -- failed: %s\n", __func__, e.what());
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "failed-check-special-tx");
     }
 
@@ -387,10 +388,10 @@ bool CSpecialTxProcessor::RebuildListFromBlock(const CBlock& block, gsl::not_nul
                 // and the new one is added like a completely fresh one, which is also at the bottom of the payment list
                 newList.RemoveMN(replacedDmn->proTxHash);
                 if (debugLogs) {
-                    LogPrintf("%s -- MN %s removed from list because collateral was used for " /* Continued */
-                              "a new ProRegTx. collateralOutpoint=%s, nHeight=%d, mapCurMNs.allMNsCount=%d\n",
-                              __func__, replacedDmn->proTxHash.ToString(), dmn->collateralOutpoint.ToStringShort(),
-                              nHeight, newList.GetCounts().total());
+                    LogDebug(BCLog::MNPAYMENTS, "%s -- MN %s removed from list because collateral was used for " /* Continued */
+                             "a new ProRegTx. collateralOutpoint=%s, nHeight=%d, mapCurMNs.allMNsCount=%d\n",
+                             __func__, replacedDmn->proTxHash.ToString(), dmn->collateralOutpoint.ToStringShort(),
+                             nHeight, newList.GetCounts().total());
                 }
             }
 
@@ -442,8 +443,8 @@ bool CSpecialTxProcessor::RebuildListFromBlock(const CBlock& block, gsl::not_nul
             newList.AddMN(dmn);
 
             if (debugLogs) {
-                LogPrintf("%s -- MN %s added at height %d: %s\n", __func__, tx.GetHash().ToString(), nHeight,
-                          proTx.ToString());
+                LogDebug(BCLog::MNPAYMENTS, "%s -- MN %s added at height %d: %s\n", __func__, tx.GetHash().ToString(), nHeight,
+                         proTx.ToString());
             }
         } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SERVICE) {
             const auto opt_proTx = GetTxPayload<CProUpServTx>(tx);
@@ -492,7 +493,7 @@ bool CSpecialTxProcessor::RebuildListFromBlock(const CBlock& block, gsl::not_nul
                     (newState->IsShared() || !newState->keyIDOwner.IsNull())) {
                     newState->Revive(nHeight);
                     if (debugLogs) {
-                        LogPrintf("%s -- MN %s revived at height %d\n", __func__, opt_proTx->proTxHash.ToString(), nHeight);
+                        LogDebug(BCLog::MNPAYMENTS, "%s -- MN %s revived at height %d\n", __func__, opt_proTx->proTxHash.ToString(), nHeight);
                     }
                 }
             }
@@ -510,8 +511,8 @@ bool CSpecialTxProcessor::RebuildListFromBlock(const CBlock& block, gsl::not_nul
 
             newList.UpdateMN(opt_proTx->proTxHash, newState);
             if (debugLogs) {
-                LogPrintf("%s -- MN %s updated at height %d: %s\n", __func__, opt_proTx->proTxHash.ToString(), nHeight,
-                          opt_proTx->ToString());
+                LogDebug(BCLog::MNPAYMENTS, "%s -- MN %s updated at height %d: %s\n", __func__, opt_proTx->proTxHash.ToString(), nHeight,
+                         opt_proTx->ToString());
             }
         } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_REGISTRAR) {
             const auto opt_proTx = GetTxPayload<CProUpRegTx>(tx);
@@ -575,8 +576,8 @@ bool CSpecialTxProcessor::RebuildListFromBlock(const CBlock& block, gsl::not_nul
             newList.UpdateMN(opt_proTx->proTxHash, newState);
 
             if (debugLogs) {
-                LogPrintf("%s -- MN %s updated at height %d: %s\n", __func__, opt_proTx->proTxHash.ToString(), nHeight,
-                          opt_proTx->ToString());
+                LogDebug(BCLog::MNPAYMENTS, "%s -- MN %s updated at height %d: %s\n", __func__, opt_proTx->proTxHash.ToString(), nHeight,
+                         opt_proTx->ToString());
             }
         } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_REVOKE) {
             const auto opt_proTx = GetTxPayload<CProUpRevTx>(tx);
@@ -607,8 +608,8 @@ bool CSpecialTxProcessor::RebuildListFromBlock(const CBlock& block, gsl::not_nul
             newList.UpdateMN(opt_proTx->proTxHash, newState);
 
             if (debugLogs) {
-                LogPrintf("%s -- MN %s revoked operator key at height %d: %s\n", __func__,
-                          opt_proTx->proTxHash.ToString(), nHeight, opt_proTx->ToString());
+                LogDebug(BCLog::MNPAYMENTS, "%s -- MN %s revoked operator key at height %d: %s\n", __func__,
+                         opt_proTx->proTxHash.ToString(), nHeight, opt_proTx->ToString());
             }
         } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SHARE) {
             const auto opt_proTx = GetTxPayload<CProUpShareTx>(tx);
@@ -637,8 +638,8 @@ bool CSpecialTxProcessor::RebuildListFromBlock(const CBlock& block, gsl::not_nul
             newList.UpdateMN(opt_proTx->proTxHash, newState);
 
             if (debugLogs) {
-                LogPrintf("%s -- MN %s updated share at height %d: %s\n", __func__, opt_proTx->proTxHash.ToString(),
-                          nHeight, opt_proTx->ToString());
+                LogDebug(BCLog::MNPAYMENTS, "%s -- MN %s updated share at height %d: %s\n", __func__, opt_proTx->proTxHash.ToString(),
+                         nHeight, opt_proTx->ToString());
             }
         } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SHARED_REGISTRAR) {
             const auto opt_proTx = GetTxPayload<CProUpSharedRegTx>(tx);
@@ -690,8 +691,8 @@ bool CSpecialTxProcessor::RebuildListFromBlock(const CBlock& block, gsl::not_nul
             newList.UpdateMN(opt_proTx->proTxHash, newState);
 
             if (debugLogs) {
-                LogPrintf("%s -- MN %s updated shared registrar at height %d: %s\n", __func__,
-                          opt_proTx->proTxHash.ToString(), nHeight, opt_proTx->ToString());
+                LogDebug(BCLog::MNPAYMENTS, "%s -- MN %s updated shared registrar at height %d: %s\n", __func__,
+                         opt_proTx->proTxHash.ToString(), nHeight, opt_proTx->ToString());
             }
         } else if (tx.nType == TRANSACTION_QUORUM_COMMITMENT) {
             const auto opt_qc = GetTxPayload<llmq::CFinalCommitmentTxPayload>(tx);
@@ -741,10 +742,10 @@ bool CSpecialTxProcessor::RebuildListFromBlock(const CBlock& block, gsl::not_nul
                 newList.RemoveMN(dmn->proTxHash);
 
                 if (debugLogs) {
-                    LogPrintf("%s -- MN %s removed from list because collateral was spent. " /* Continued */
-                              "collateralOutpoint=%s, nHeight=%d, mapCurMNs.allMNsCount=%d\n",
-                              __func__, dmn->proTxHash.ToString(), dmn->collateralOutpoint.ToStringShort(), nHeight,
-                              newList.GetCounts().total());
+                    LogDebug(BCLog::MNPAYMENTS, "%s -- MN %s removed from list because collateral was spent. " /* Continued */
+                             "collateralOutpoint=%s, nHeight=%d, mapCurMNs.allMNsCount=%d\n",
+                             __func__, dmn->proTxHash.ToString(), dmn->collateralOutpoint.ToStringShort(), nHeight,
+                             newList.GetCounts().total());
                 }
             }
         }
@@ -761,7 +762,7 @@ bool CSpecialTxProcessor::RebuildListFromBlock(const CBlock& block, gsl::not_nul
         if (dmn->nType == MnType::Evo && !isMNRewardReallocation) {
             ++newState->nConsecutivePayments;
             if (debugLogs) {
-                LogPrint(BCLog::MNPAYMENTS, "%s -- MN %s is an EvoNode, bumping nConsecutivePayments to %d\n", __func__,
+                LogDebug(BCLog::MNPAYMENTS, "%s -- MN %s is an EvoNode, bumping nConsecutivePayments to %d\n", __func__,
                          dmn->proTxHash.ToString(), newState->nConsecutivePayments);
             }
         }
@@ -775,7 +776,7 @@ bool CSpecialTxProcessor::RebuildListFromBlock(const CBlock& block, gsl::not_nul
         if (payee != nullptr && dmn.proTxHash == payee->proTxHash && !isMNRewardReallocation) return;
         if (dmn.pdmnState->nConsecutivePayments == 0) return;
         if (debugLogs) {
-            LogPrint(BCLog::MNPAYMENTS, "%s -- MN %s, reset nConsecutivePayments %d->0\n", __func__,
+            LogDebug(BCLog::MNPAYMENTS, "%s -- MN %s, reset nConsecutivePayments %d->0\n", __func__,
                      dmn.proTxHash.ToString(), dmn.pdmnState->nConsecutivePayments);
         }
         auto newState = std::make_shared<CDeterministicMNState>(*dmn.pdmnState);
@@ -833,7 +834,7 @@ bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const
 
         int64_t nTime2 = GetTimeMicros();
         nTimePayload += nTime2 - nTime1;
-        LogPrint(BCLog::BENCH, "      - GetTxPayload: %.2fms [%.2fs]\n", 0.001 * (nTime2 - nTime1),
+        LogDebug(BCLog::BENCH, "      - GetTxPayload: %.2fms [%.2fs]\n", 0.001 * (nTime2 - nTime1),
                  nTimePayload * 0.000001);
 
         for (size_t i = 0; i < block.vtx.size(); ++i) {
@@ -863,7 +864,7 @@ bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const
 
         int64_t nTime3 = GetTimeMicros();
         nTimeLoop += nTime3 - nTime2;
-        LogPrint(BCLog::BENCH, "      - Loop: %.2fms [%.2fs]\n", 0.001 * (nTime3 - nTime2), nTimeLoop * 0.000001);
+        LogDebug(BCLog::BENCH, "      - Loop: %.2fms [%.2fs]\n", 0.001 * (nTime3 - nTime2), nTimeLoop * 0.000001);
 
         if (!m_qblockman.ProcessBlock(chainstate, block, pindex, state, fJustCheck, fCheckCbTxMerkleRoots)) {
             // pass the state returned by the function above
@@ -872,7 +873,7 @@ bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const
 
         int64_t nTime5 = GetTimeMicros();
         nTimeQuorum += nTime5 - nTime3;
-        LogPrint(BCLog::BENCH, "      - m_qblockman.ProcessBlock: %.2fms [%.2fs]\n", 0.001 * (nTime5 - nTime3),
+        LogDebug(BCLog::BENCH, "      - m_qblockman.ProcessBlock: %.2fms [%.2fs]\n", 0.001 * (nTime5 - nTime3),
                  nTimeQuorum * 0.000001);
 
         CDeterministicMNList mn_list;
@@ -891,7 +892,7 @@ bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const
 
         int64_t nTime6 = GetTimeMicros();
         nTimeDMN += nTime6 - nTime5;
-        LogPrint(BCLog::BENCH, "      - m_dmnman.ProcessBlock: %.2fms [%.2fs]\n", 0.001 * (nTime6 - nTime5),
+        LogDebug(BCLog::BENCH, "      - m_dmnman.ProcessBlock: %.2fms [%.2fs]\n", 0.001 * (nTime6 - nTime5),
                  nTimeDMN * 0.000001);
 
         if (opt_cbTx.has_value()) {
@@ -910,7 +911,7 @@ bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const
 
             int64_t nTime6_1 = GetTimeMicros();
             nTimeMerkleMNL += nTime6_1 - nTime6;
-            LogPrint(BCLog::BENCH, "      - CalcCbTxMerkleRootMNList: %.2fms [%.2fs]\n",
+            LogDebug(BCLog::BENCH, "      - CalcCbTxMerkleRootMNList: %.2fms [%.2fs]\n",
                      0.001 * (nTime6_1 - nTime6), nTimeMerkleMNL * 0.000001);
 
             if (opt_cbTx->nVersion >= CCbTx::Version::MERKLE_ROOT_QUORUMS) {
@@ -927,7 +928,7 @@ bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const
             int64_t nTime6_2 = GetTimeMicros();
             nTimeMerkleQuorums += nTime6_2 - nTime6_1;
 
-            LogPrint(BCLog::BENCH, "      - CalcCbTxMerkleRootQuorums: %.2fms [%.2fs]\n",
+            LogDebug(BCLog::BENCH, "      - CalcCbTxMerkleRootQuorums: %.2fms [%.2fs]\n",
                      0.001 * (nTime6_2 - nTime6_1), nTimeMerkleQuorums * 0.000001);
 
             if (!CheckCbTxBestChainlock(*opt_cbTx, pindex, m_consensus_params, chain, m_qman, m_chainlocks, state)) {
@@ -937,7 +938,7 @@ bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const
 
             int64_t nTime6_3 = GetTimeMicros();
             nTimeCbTxCL += nTime6_3 - nTime6_2;
-            LogPrint(BCLog::BENCH, "      - CheckCbTxBestChainlock: %.2fms [%.2fs]\n",
+            LogDebug(BCLog::BENCH, "      - CheckCbTxBestChainlock: %.2fms [%.2fs]\n",
                      0.001 * (nTime6_3 - nTime6_2), nTimeCbTxCL * 0.000001);
         }
 
@@ -950,21 +951,21 @@ bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const
 
         int64_t nTime8 = GetTimeMicros();
         nTimeMnehf += nTime8 - nTime7;
-        LogPrint(BCLog::BENCH, "      - m_mnhfman.ProcessBlock: %.2fms [%.2fs]\n", 0.001 * (nTime8 - nTime7),
+        LogDebug(BCLog::BENCH, "      - m_mnhfman.ProcessBlock: %.2fms [%.2fs]\n", 0.001 * (nTime8 - nTime7),
                  nTimeMnehf * 0.000001);
 
         if (DeploymentActiveAfter(pindex, m_consensus_params, Consensus::DEPLOYMENT_V19) && bls::bls_legacy_scheme.load()) {
             // NOTE: The block next to the activation is the one that is using new rules.
             // V19 activated just activated, so we must switch to the new rules here.
             bls::bls_legacy_scheme.store(false);
-            LogPrintf("CSpecialTxProcessor::%s -- bls_legacy_scheme=%d\n", __func__, bls::bls_legacy_scheme.load());
+            LogInfo("CSpecialTxProcessor::%s -- bls_legacy_scheme=%d\n", __func__, bls::bls_legacy_scheme.load());
         }
     } catch (const EvoDbInconsistencyError& e) {
         // Local EvoDB corruption detected below (the node is already
         // aborting): fail with M_ERROR so the block is not marked invalid.
         return state.Error(e.what());
     } catch (const std::exception& e) {
-        LogPrintf("CSpecialTxProcessor::%s -- FAILURE! %s\n", __func__, e.what());
+        LogError("CSpecialTxProcessor::%s -- FAILURE! %s\n", __func__, e.what());
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "failed-procspectxsinblock");
     }
 
@@ -982,7 +983,7 @@ bool CSpecialTxProcessor::UndoSpecialTxsInBlock(const Chainstate& chainstate, co
             // NOTE: The block next to the activation is the one that is using new rules.
             // Removing the activation block here, so we must switch back to the old rules.
             bls::bls_legacy_scheme.store(true);
-            LogPrintf("CSpecialTxProcessor::%s -- bls_legacy_scheme=%d\n", __func__, bls::bls_legacy_scheme.load());
+            LogInfo("CSpecialTxProcessor::%s -- bls_legacy_scheme=%d\n", __func__, bls::bls_legacy_scheme.load());
         }
 
         if (!m_mnhfman.UndoBlock(block, pindex)) {
@@ -998,7 +999,7 @@ bool CSpecialTxProcessor::UndoSpecialTxsInBlock(const Chainstate& chainstate, co
         }
     } catch (const std::exception& e) {
         bls::bls_legacy_scheme.store(bls_legacy_scheme);
-        LogPrintf("CSpecialTxProcessor::%s -- bls_legacy_scheme=%d\n", __func__, bls::bls_legacy_scheme.load());
+        LogInfo("CSpecialTxProcessor::%s -- bls_legacy_scheme=%d\n", __func__, bls::bls_legacy_scheme.load());
         LogError("CSpecialTxProcessor::%s -- FAILURE! %s\n", __func__, e.what());
         return false;
     }

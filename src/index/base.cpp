@@ -12,6 +12,7 @@
 #include <node/interface_ui.h>
 #include <shutdown.h>
 #include <tinyformat.h>
+#include <util/log.h>
 #include <util/system.h>
 #include <util/thread.h>
 #include <util/translation.h>
@@ -195,8 +196,8 @@ void BaseIndex::ThreadSync()
 
             auto current_time{std::chrono::steady_clock::now()};
             if (last_log_time + SYNC_LOG_INTERVAL < current_time) {
-                LogPrintf("Syncing %s with block chain from height %d\n",
-                          GetName(), pindex->nHeight);
+                LogInfo("Syncing %s with block chain from height %d",
+                        GetName(), pindex->nHeight);
                 last_log_time = current_time;
             }
 
@@ -210,9 +211,9 @@ void BaseIndex::ThreadSync()
     }
 
     if (pindex) {
-        LogPrintf("%s is enabled at height %d\n", GetName(), pindex->nHeight);
+        LogInfo("%s is enabled at height %d", GetName(), pindex->nHeight);
     } else {
-        LogPrintf("%s is enabled\n", GetName());
+        LogInfo("%s is enabled", GetName());
     }
 }
 
@@ -280,10 +281,10 @@ void BaseIndex::BlockConnected(const std::shared_ptr<const CBlock>& block, const
         // in the ValidationInterface queue backlog even after the sync thread has caught up to the
         // new chain tip. In this unlikely event, log a warning and let the queue clear.
         if (best_block_index->GetAncestor(pindex->nHeight - 1) != pindex->pprev) {
-            LogPrintf("%s: WARNING: Block %s does not connect to an ancestor of " /* Continued */
-                      "known best chain (tip=%s); not updating index\n",
-                      __func__, pindex->GetBlockHash().ToString(),
-                      best_block_index->GetBlockHash().ToString());
+            LogWarning("Block %s does not connect to an ancestor of "
+                       "known best chain (tip=%s); not updating index",
+                       pindex->GetBlockHash().ToString(),
+                       best_block_index->GetBlockHash().ToString());
             return;
         }
         if (best_block_index != pindex->pprev && !Rewind(best_block_index, pindex->pprev)) {
@@ -319,9 +320,9 @@ void BaseIndex::BlockDisconnected(const std::shared_ptr<const CBlock>& block, co
     // a parent — otherwise same-height siblings would incorrectly trigger a rewind.
     if (best_block_index && best_block_index->nHeight >= pindex->nHeight && pindex->pprev) {
         if (best_block_index->GetAncestor(pindex->nHeight) != pindex) {
-            LogPrintf("%s: WARNING: Block %s is not on the indexed chain " /* Continued */
-                      "(tip=%s); not updating index\n",
-                      __func__, pindex->GetBlockHash().ToString(), best_block_index->GetBlockHash().ToString());
+            LogWarning("Block %s is not on the indexed chain "
+                       "(tip=%s); not updating index",
+                       pindex->GetBlockHash().ToString(), best_block_index->GetBlockHash().ToString());
             return;
         }
         if (!Rewind(best_block_index, pindex->pprev)) {
@@ -356,10 +357,10 @@ void BaseIndex::ChainStateFlushed(const CBlockLocator& locator)
     // event, log a warning and let the queue clear.
     const CBlockIndex* best_block_index = m_best_block_index.load();
     if (best_block_index->GetAncestor(locator_tip_index->nHeight) != locator_tip_index) {
-        LogPrintf("%s: WARNING: Locator contains block (hash=%s) not on known best " /* Continued */
-                  "chain (tip=%s); not writing index locator\n",
-                  __func__, locator_tip_hash.ToString(),
-                  best_block_index->GetBlockHash().ToString());
+        LogWarning("Locator contains block (hash=%s) not on known best "
+                   "chain (tip=%s); not writing index locator",
+                   locator_tip_hash.ToString(),
+                   best_block_index->GetBlockHash().ToString());
         return;
     }
 
@@ -388,7 +389,7 @@ bool BaseIndex::BlockUntilSyncedToCurrentChain() const
         }
     }
 
-    LogPrintf("%s: %s is catching up on block notifications\n", __func__, GetName());
+    LogInfo("%s is catching up on block notifications", GetName());
     SyncWithValidationInterfaceQueue();
     return true;
 }

@@ -1,4 +1,5 @@
 // Copyright (c) 2018-2025 The Dash Core developers
+// Copyright (c) 2026 The SchillingCoin developers
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -24,7 +25,7 @@ public:
     virtual ~CBatchedLogger();
 
     template<typename... Args>
-    void Batch(const std::string& fmt, const Args&... args)
+    void Batch(tinyformat::FormatStringCheck<sizeof...(Args)> fmt, const Args&... args)
     {
         if (!m_accept) {
             return;

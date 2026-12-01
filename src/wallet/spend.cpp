@@ -210,9 +210,9 @@ CoinsResult AvailableCoins(const CWallet& wallet,
     const int max_depth = {coinControl ? coinControl->m_max_depth : DEFAULT_MAX_DEPTH};
     const bool only_safe = {coinControl ? !coinControl->m_include_unsafe_inputs : true};
 
-    std::set<uint256> trusted_parents;
+    std::set<Txid> trusted_parents;
     for (const auto* pwtx : wallet.GetSpendableTXs()) {
-        const uint256& wtxid = pwtx->GetHash();
+        const Txid& wtxid = pwtx->GetHash();
         const CWalletTx& wtx = *pwtx;
 
         if (wallet.IsTxImmatureCoinBase(wtx) && !params.include_immature_coinbase)

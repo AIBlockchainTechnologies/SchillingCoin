@@ -18,13 +18,24 @@
 #include "util.h"
 #include "utilmoneystr.h"
 #include "wallet/coincontrol.h"
+#include "wallet/context.h"
 #include "wallet/fees.h"
 #include "wallet/wallet.h"
+#include "wallet/walletutil.h"
 
+#include <interfaces/handler.h>
+#include <interfaces/wallet.h>
 #include <init.h>
+#include <sync.h>
+#include <util/check.h>
+#include <util/translation.h>
 
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/thread.hpp>
+
+#include <condition_variable>
+
+namespace wallet {
 
 /**
  * Settings
@@ -65,11 +76,6 @@ struct CompareValueOnly {
         return t1.first < t2.first;
     }
 };
-
-std::string COutput::ToString() const
-{
-    return strprintf("COutput(%s, %d, %d) [%s]", tx->GetHash().ToString(), i, nDepth, FormatMoney(tx->vout[i].nValue));
-}
 
 const CWalletTx* CWallet::GetWalletTx(const uint256& hash) const
 {
@@ -387,7 +393,7 @@ bool CWallet::AddHDPubKey(const CExtPubKey &extPubKey, bool fInternal)
     if (!fFileBacked)
         return true;
 
-    WalletBatch batch(*database);
+    WalletBatch batch(GetDatabase());
 
     return batch.WriteHDPubKey(
         hdPubKey,
@@ -416,7 +422,7 @@ bool CWallet::AddKeyPubKey(const CKey& secret, const CPubKey& pubkey)
         return true;
 
     if (!IsCrypted()) {
-        WalletBatch batch(*database);
+        WalletBatch batch(GetDatabase());
 
         return batch.WriteKey(
                 pubkey,
@@ -447,7 +453,7 @@ bool CWallet::AddCryptedKey(const CPubKey& vchPubKey, const std::vector<unsigned
             mapKeyMetadata[vchPubKey.GetID()]);
     }
 
-    WalletBatch batch(*database);
+    WalletBatch batch(GetDatabase());
 
     return batch.WriteCryptedKey(
         vchPubKey,
@@ -478,7 +484,7 @@ bool CWallet::AddCScript(const CScript& redeemScript)
     if (!fFileBacked)
         return true;
 
-    WalletBatch batch(*database);
+    WalletBatch batch(GetDatabase());
 
     return batch.WriteCScript(
         Hash160(redeemScript),
@@ -511,7 +517,7 @@ bool CWallet::AddWatchOnly(const CScript& dest)
     if (!fFileBacked)
         return true;
 
-    WalletBatch batch(*database);
+    WalletBatch batch(GetDatabase());
 
     return batch.WriteWatchOnly(dest);
 }
@@ -527,7 +533,7 @@ bool CWallet::RemoveWatchOnly(const CScript& dest)
         NotifyWatchonlyChanged(false);
 
     if (fFileBacked) {
-        WalletBatch batch(*database);
+        WalletBatch batch(GetDatabase());
 
         if (!batch.EraseWatchOnly(dest))
             return false;
@@ -552,7 +558,7 @@ bool CWallet::AddMultiSig(const CScript& dest)
     if (!fFileBacked)
         return true;
 
-    WalletBatch batch(*database);
+    WalletBatch batch(GetDatabase());
 
     return batch.WriteMultiSig(dest);
 }
@@ -568,7 +574,7 @@ bool CWallet::RemoveMultiSig(const CScript& dest)
         NotifyMultiSigChanged(false);
 
     if (fFileBacked) {
-        WalletBatch batch(*database);
+        WalletBatch batch(GetDatabase());
 
         if (!batch.EraseMultiSig(dest))
             return false;
@@ -750,7 +756,7 @@ bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase,
                 if (!crypter.Encrypt(vMasterKey, pMasterKey.second.vchCryptedKey))
                     return false;
 
-                WalletBatch batch(*database);
+                WalletBatch batch(GetDatabase());
 
                 if (!batch.WriteMasterKey(
                         pMasterKey.first,
@@ -770,7 +776,7 @@ bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase,
 
 void CWallet::SetBestChain(const CBlockLocator& loc)
 {
-    WalletBatch batch(*database);
+    WalletBatch batch(GetDatabase());
     batch.WriteBestBlock(loc);
 }
 
@@ -795,7 +801,7 @@ bool CWallet::SetMinVersion(enum WalletFeature nVersion, WalletBatch* batchIn, b
         if (batchIn) {
             batchIn->WriteMinVersion(nWalletVersion);
         } else {
-            WalletBatch batch(*database);
+            WalletBatch batch(GetDatabase());
             batch.WriteMinVersion(nWalletVersion);
         }
     }
@@ -820,20 +826,37 @@ std::set<uint256> CWallet::GetConflicts(const uint256& txid) const
     std::set<uint256> result;
     AssertLockHeld(cs_wallet);
 
-    std::map<uint256, CWalletTx>::const_iterator it = mapWallet.find(txid);
-    if (it == mapWallet.end())
+    const auto it = mapWallet.find(txid);
+    if (it == mapWallet.end()) {
         return result;
+    }
     const CWalletTx& wtx = it->second;
 
-    std::pair<TxSpends::const_iterator, TxSpends::const_iterator> range;
-
-    for (const CTxIn& txin : wtx.vin) {
-        if (mapTxSpends.count(txin.prevout) <= 1 || wtx.HasZerocoinSpendInputs())
-            continue; // No conflict if zero or one spends
-        range = mapTxSpends.equal_range(txin.prevout);
-        for (TxSpends::const_iterator it = range.first; it != range.second; ++it)
-            result.insert(it->second);
+    if (wtx.tx->HasZerocoinSpendInputs()) {
+        return result;
     }
+
+    for (const CTxIn& txin : wtx.tx->vin) {
+        if (mapTxSpends.count(txin.prevout) <= 1) {
+            continue;
+        }
+
+        const auto range = mapTxSpends.equal_range(txin.prevout);
+        for (auto conflict = range.first; conflict != range.second; ++conflict) {
+            result.insert(conflict->second);
+        }
+    }
+
+    return result;
+}
+
+std::set<uint256> CWallet::GetTxConflicts(const CWalletTx& wtx) const
+{
+    AssertLockHeld(cs_wallet);
+
+    const uint256 my_hash{wtx.GetHash().ToUint256()};
+    std::set<uint256> result{GetConflicts(my_hash)};
+    result.erase(my_hash);
     return result;
 }
 
@@ -892,13 +915,10 @@ bool CWallet::IsSpent(const COutPoint& outpoint) const
     range = mapTxSpends.equal_range(outpoint);
     for (TxSpends::const_iterator it = range.first; it != range.second; ++it) {
         const uint256& wtxid = it->second;
-        std::map<uint256, CWalletTx>::const_iterator mit = mapWallet.find(wtxid);
+        const auto mit = mapWallet.find(wtxid);
         if (mit != mapWallet.end()) {
-            bool fConflicted;
-            const int nDepth = mit->second.GetDepthAndMempool(fConflicted);
-            // not in mempool txes can spend coins only if not coinstakes
-            const bool fConflictedCoinstake = fConflicted && mit->second.IsCoinStake();
-            if (nDepth > 0  || (nDepth == 0 && !mit->second.isAbandoned() && !fConflictedCoinstake) )
+            int depth = GetTxDepthInMainChain(mit->second);
+            if (depth > 0 || (depth == 0 && !mit->second.isAbandoned()))
                 return true; // Spent
         }
     }
@@ -914,7 +934,6 @@ void CWallet::AddToSpends(const COutPoint& outpoint, const uint256& wtxid)
     range = mapTxSpends.equal_range(outpoint);
     SyncMetaData(range);
 }
-
 
 void CWallet::AddToSpends(const uint256& wtxid)
 {
@@ -997,7 +1016,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
 
         if (fFileBacked) {
             assert(!pwalletdbEncryption);
-            pwalletdbEncryption = new WalletBatch(*database);
+            pwalletdbEncryption = new WalletBatch(GetDatabase());
             if (!pwalletdbEncryption->TxnBegin()) {
                 delete pwalletdbEncryption;
                 pwalletdbEncryption = nullptr;
@@ -1069,7 +1088,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
 
         // Need to completely rewrite the wallet file; if we don't, bdb might keep
         // bits of the unencrypted private key in slack space in the database file.
-        database->Rewrite();
+        GetDatabase().Rewrite();
     }
 
     NotifyStatusChanged(this);
@@ -1141,7 +1160,7 @@ bool CWallet::SetHDChain(const CHDChain& chain, bool memonly)
         return false;
 
     if (!memonly) {
-        WalletBatch batch(*database);
+        WalletBatch batch(GetDatabase());
 
         if (!batch.WriteHDChain(chain))
             throw std::runtime_error(
@@ -1167,7 +1186,7 @@ bool CWallet::SetCryptedHDChain(const CHDChain& chain, bool memonly)
                 throw std::runtime_error(
                     std::string(__func__) + ": WriteCryptedHDChain failed");
         } else {
-            WalletBatch batch(*database);
+            WalletBatch batch(GetDatabase());
 
             if (!batch.WriteCryptedHDChain(chain))
                 throw std::runtime_error(
@@ -1214,7 +1233,7 @@ int64_t CWallet::IncOrderPosNext(WalletBatch* batch)
     if (batch) {
         batch->WriteOrderPosNext(nOrderPosNext);
     } else {
-        WalletBatch walletBatch(*database);
+        WalletBatch walletBatch(GetDatabase());
         walletBatch.WriteOrderPosNext(nOrderPosNext);
     }
 
@@ -1238,7 +1257,7 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFromLoadWallet, WalletBa
         mapWallet[hash] = wtxIn;
         CWalletTx& wtx = mapWallet[hash];
         wtx.BindWallet(this);
-        wtxOrdered.insert(std::make_pair(wtx.nOrderPos, TxPair(&wtx, (CAccountingEntry*)0)));
+        wtx.m_it_wtxOrdered = wtxOrdered.insert(std::make_pair(wtx.nOrderPos, &wtx));
         AddToSpends(hash);
     } else {
         LOCK(cs_wallet);
@@ -1254,15 +1273,16 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFromLoadWallet, WalletBa
         if (fInsertedNew) {
             wtx.nTimeReceived = GetAdjustedTime();
             wtx.nOrderPos = IncOrderPosNext(batch);
-            wtxOrdered.insert(std::make_pair(wtx.nOrderPos, TxPair(&wtx, (CAccountingEntry*)0)));
+            wtx.m_it_wtxOrdered = wtxOrdered.insert(std::make_pair(wtx.nOrderPos, &wtx));
             wtx.UpdateTimeSmart();
             AddToSpends(hash);
 
-            for (const CTxIn& txin : wtx.vin) {
-                if (mapWallet.count(txin.prevout.hash)) {
-                    CWalletTx& prevtx = mapWallet[txin.prevout.hash];
-                    if (prevtx.nIndex == -1 && !prevtx.hashUnset()) {
-                        MarkConflicted(prevtx.hashBlock, wtx.GetHash());
+            for (const CTxIn& txin : wtx.tx->vin) {
+                auto it = mapWallet.find(txin.prevout.hash);
+                if (it != mapWallet.end()) {
+                    CWalletTx& prevtx = it->second;
+                    if (auto* prev = prevtx.state<TxStateConflicted>()) {
+                        MarkConflicted(prev->conflicting_block_hash, prev->conflicting_block_height, wtx.GetHash());
                     }
                 }
             }
@@ -1359,7 +1379,7 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransaction& tx, const CBlock* pbl
                 wtx.SetMerkleBranch(*pblock);
             // Do not flush the wallet here for performance reasons
             // this is safe, as in case of a crash, we rescan the necessary blocks on startup through our SetBestChain-mechanism
-            WalletBatch batch(*database, false);
+            WalletBatch batch(GetDatabase(), false);
 
             return AddToWallet(wtx, false, &batch);
         }
@@ -1371,7 +1391,7 @@ bool CWallet::AbandonTransaction(const uint256& hashTx)
 {
     LOCK2(cs_main, cs_wallet);
 
-    WalletBatch batch(*database);
+    WalletBatch batch(GetDatabase());
 
     std::set<uint256> todo;
     std::set<uint256> done;
@@ -1447,7 +1467,7 @@ void CWallet::MarkConflicted(const uint256& hashBlock, const uint256& hashTx)
     assert(conflictconfirms < 0);
 
     // Do not flush the wallet here for performance reasons
-    WalletBatch batch(*database, false);
+    WalletBatch batch(GetDatabase(), false);
 
     std::set<uint256> todo;
     std::set<uint256> done;
@@ -1512,7 +1532,7 @@ void CWallet::EraseFromWallet(const uint256& hash)
         LOCK(cs_wallet);
 
         if (mapWallet.erase(hash)) {
-            WalletBatch batch(*database);
+            WalletBatch batch(GetDatabase());
             batch.EraseTx(hash);
         }
 
@@ -2045,16 +2065,12 @@ void CWalletTx::GetAccountAmounts(const std::string& strAccount, CAmount& nRecei
 bool CWalletTx::WriteToDisk(WalletBatch* batch)
 {
     if (batch)
-        return batch->WriteTx(
-            GetHash(),
-            *this);
+        return batch->WriteTx(*this);
 
     WalletBatch walletBatch(
-        *pwallet->GetDBHandlePtr());
+        pwallet->GetDatabase());
 
-    return walletBatch.WriteTx(
-        GetHash(),
-        *this);
+    return walletBatch.WriteTx(*this);
 }
 
 /**
@@ -2733,21 +2749,31 @@ bool CWallet::StakeableCoins(std::vector<CStakeableOutput>* pCoins)
     LOCK(cs_main);
 
     for (const COutput& output : availableCoins) {
-        if (!output.tx || output.tx->hashBlock.IsNull()) {
+        const CWalletTx* wtx =
+            GetWalletTx(output.outpoint.hash.ToUint256());
+        if (!wtx || !wtx->tx) {
+            continue;
+        }
+
+        if (output.outpoint.n >= wtx->tx->vout.size()) {
+            continue;
+        }
+
+        const TxStateConfirmed* confirmed =
+            wtx->state<TxStateConfirmed>();
+        if (!confirmed) {
             continue;
         }
 
         const BlockMap::const_iterator blockIt =
-            mapBlockIndex.find(output.tx->hashBlock);
-
+            mapBlockIndex.find(confirmed->confirmed_block_hash);
         if (blockIt == mapBlockIndex.end() || !blockIt->second) {
             continue;
         }
 
         pCoins->emplace_back(
-            output.tx,
-            output.i,
-            output.nDepth,
+            wtx,
+            static_cast<int>(output.outpoint.n),
             blockIt->second);
     }
 
@@ -3286,7 +3312,7 @@ bool CWallet::CommitTransaction(CWalletTx& wtxNew, CReserveKey& reservekey, std:
             // This is only to keep the database open to defeat the auto-flush for the
             // duration of this scope.  This is the only place where this optimization
             // maybe makes sense; please don't do it anywhere else.
-            WalletBatch* batch = fFileBacked ? new WalletBatch(*database) : nullptr;
+            WalletBatch* batch = fFileBacked ? new WalletBatch(GetDatabase()) : nullptr;
 
             // Take key pair from key pool so it won't be used again
             reservekey.KeepKey();
@@ -3333,8 +3359,6 @@ bool CWallet::AddAccountingEntry(const CAccountingEntry& acentry, WalletBatch& b
         return false;
 
     laccentries.push_back(acentry);
-    CAccountingEntry & entry = laccentries.back();
-    wtxOrdered.insert(std::make_pair(entry.nOrderPos, TxPair((CWalletTx*)0, &entry)));
 
     return true;
 }
@@ -3342,13 +3366,13 @@ bool CWallet::AddAccountingEntry(const CAccountingEntry& acentry, WalletBatch& b
 DBErrors CWallet::LoadWallet(bool& fFirstRunRet)
 {
     if (!fFileBacked)
-        return DB_LOAD_OK;
+        return DBErrors::LOAD_OK;
 
-    WalletBatch batch(*database);
+    WalletBatch batch(GetDatabase());
     DBErrors nLoadWalletRet = batch.LoadWallet(this);
 
-    if (nLoadWalletRet == DB_NEED_REWRITE) {
-        if (database->Rewrite("\x04pool")) {
+    if (nLoadWalletRet == DBErrors::NEED_REWRITE) {
+        if (GetDatabase().Rewrite("\x04pool")) {
             LOCK(cs_wallet);
             m_spk_man->ClearKeyPool();
             // Note: can't top-up keypool here, because wallet is locked.
@@ -3364,24 +3388,24 @@ DBErrors CWallet::LoadWallet(bool& fFirstRunRet)
                    setWatchOnly.empty() &&
                    mapScripts.empty();
 
-    if (nLoadWalletRet != DB_LOAD_OK)
+    if (nLoadWalletRet != DBErrors::LOAD_OK)
         return nLoadWalletRet;
 
     uiInterface.LoadWallet(this);
 
-    return DB_LOAD_OK;
+    return DBErrors::LOAD_OK;
 }
 
 DBErrors CWallet::ZapWalletTx(std::vector<CWalletTx>& vWtx)
 {
     if (!fFileBacked)
-        return DB_LOAD_OK;
+        return DBErrors::LOAD_OK;
 
-    WalletBatch batch(*database);
+    WalletBatch batch(GetDatabase());
     DBErrors nZapWalletTxRet = batch.ZapWalletTx(this, vWtx);
 
-    if (nZapWalletTxRet == DB_NEED_REWRITE) {
-        if (database->Rewrite("\x04pool")) {
+    if (nZapWalletTxRet == DBErrors::NEED_REWRITE) {
+        if (GetDatabase().Rewrite("\x04pool")) {
             LOCK(cs_wallet);
             m_spk_man->ClearKeyPool();
             // Note: can't top-up keypool here, because wallet is locked.
@@ -3390,10 +3414,10 @@ DBErrors CWallet::ZapWalletTx(std::vector<CWalletTx>& vWtx)
         }
     }
 
-    if (nZapWalletTxRet != DB_LOAD_OK)
+    if (nZapWalletTxRet != DBErrors::LOAD_OK)
         return nZapWalletTxRet;
 
-    return DB_LOAD_OK;
+    return DBErrors::LOAD_OK;
 }
 
 const wallet::CAddressBookData* CWallet::FindAddressBookEntry(const CTxDestination& dest, bool allow_change) const
@@ -3445,7 +3469,7 @@ bool CWallet::SetAddressBook(const CTxDestination& address, const std::string& s
             address,
             mapAddressBook.at(address).purpose);
 
-    WalletBatch batch(*database);
+    WalletBatch batch(GetDatabase());
 
     if (!strPurpose.empty() &&
         !batch.WritePurpose(addressStr, strPurpose)) {
@@ -3467,7 +3491,7 @@ bool CWallet::DelAddressBook(const CTxDestination& address, const CChainParams::
         LOCK(cs_wallet); // mapAddressBook
 
         if (fFileBacked) {
-            WalletBatch batch(*database);
+            WalletBatch batch(GetDatabase());
 
             // Delete destdata tuples associated with address.
             for (const PAIRTYPE(std::string, std::string)& item :
@@ -3492,7 +3516,7 @@ bool CWallet::DelAddressBook(const CTxDestination& address, const CChainParams::
     if (!fFileBacked)
         return false;
 
-    WalletBatch batch(*database);
+    WalletBatch batch(GetDatabase());
 
     batch.ErasePurpose(strAddress);
     return batch.EraseName(strAddress);
@@ -3926,7 +3950,7 @@ bool CWallet::AddDestData(const CTxDestination& dest, const std::string& key, co
     if (!fFileBacked)
         return true;
 
-    WalletBatch batch(*database);
+    WalletBatch batch(GetDatabase());
 
     return batch.WriteDestData(
         EncodeDestination(dest),
@@ -3942,7 +3966,7 @@ bool CWallet::EraseDestData(const CTxDestination& dest, const std::string& key)
     if (!fFileBacked)
         return true;
 
-    WalletBatch batch(*database);
+    WalletBatch batch(GetDatabase());
 
     return batch.EraseDestData(
         EncodeDestination(dest),
@@ -4161,7 +4185,7 @@ bool CWallet::MultiSend()
             fMultiSendNotify = true;
 
         //write nLastMultiSendHeight to DB
-        WalletBatch batch(*database);
+        WalletBatch batch(GetDatabase());
         nLastMultiSendHeight = chainActive.Tip()->nHeight;
         if (!batch.WriteMSettings(
                 fMultiSendStake,
@@ -4233,7 +4257,7 @@ CWallet* CreateWalletFromFileInternal(const std::string& walletFile, const fs::p
                 std::move(tempDatabase));
 
         const DBErrors nZapWalletRet = tempWallet->ZapWalletTx(vWtx);
-        if (nZapWalletRet != DB_LOAD_OK) {
+        if (nZapWalletRet != DBErrors::LOAD_OK) {
             delete tempWallet;
             UIError(strprintf(_("Error loading %s: Wallet corrupted"), walletFile));
             return nullptr;
@@ -4261,20 +4285,20 @@ CWallet* CreateWalletFromFileInternal(const std::string& walletFile, const fs::p
 
     const DBErrors nLoadWalletRet = walletInstance->LoadWallet(fFirstRun);
 
-    if (nLoadWalletRet != DB_LOAD_OK) {
-        if (nLoadWalletRet == DB_CORRUPT) {
+    if (nLoadWalletRet != DBErrors::LOAD_OK) {
+        if (nLoadWalletRet == DBErrors::CORRUPT) {
             UIError(strprintf(_("Error loading %s: Wallet corrupted"), walletFile));
             delete walletInstance;
             return nullptr;
-        } else if (nLoadWalletRet == DB_NONCRITICAL_ERROR) {
+        } else if (nLoadWalletRet == DBErrors::NONCRITICAL_ERROR) {
             UIWarning(strprintf(_("Warning: error reading %s! All keys read correctly, but transaction data"
                                   " or address book entries might be missing or incorrect."),
                                 walletFile));
-        } else if (nLoadWalletRet == DB_TOO_NEW) {
+        } else if (nLoadWalletRet == DBErrors::TOO_NEW) {
             UIError(strprintf(_("Error loading %s: Wallet requires newer version of Schilling Coin"), walletFile));
             delete walletInstance;
             return nullptr;
-        } else if (nLoadWalletRet == DB_NEED_REWRITE) {
+        } else if (nLoadWalletRet == DBErrors::NEED_REWRITE) {
             UIError(_("Wallet needed to be rewritten: restart Schilling Coin to complete"));
             delete walletInstance;
             return nullptr;
@@ -4404,7 +4428,7 @@ CWallet* CreateWalletFromFileInternal(const std::string& walletFile, const fs::p
         gArgs.GetBoolArg("-rescan", false)) {
         pindexRescan = chainActive.Genesis();
     } else {
-        WalletBatch batch(*walletInstance->GetDBHandlePtr());
+WalletBatch batch(walletInstance->GetDatabase());
         CBlockLocator locator;
 
         if (batch.ReadBestBlock(locator)) {
@@ -4464,7 +4488,7 @@ CWallet* CreateWalletFromFileInternal(const std::string& walletFile, const fs::p
         if (!restoreFromMnemonic &&
             gArgs.GetBoolArg("-zapwallettxes", false) &&
             gArgs.GetArg("-zapwallettxes", "1") != "2") {
-            WalletBatch batch(*walletInstance->GetDBHandlePtr());
+    WalletBatch batch(walletInstance->GetDatabase());
 
             for (const CWalletTx& wtxOld : vWtx) {
                 const uint256 hash = wtxOld.GetHash();
@@ -4536,26 +4560,12 @@ CWallet* CWallet::RestoreWalletFromMnemonic(const std::string& walletFile, const
 
 void CWallet::Flush(bool shutdown)
 {
-    database->Flush(shutdown);
+    GetDatabase().Flush(shutdown);
 }
 
 bool CWallet::BackupWallet(const std::string& strDest)
 {
-    return database->Backup(strDest);
-}
-
-CKeyPool::CKeyPool()
-{
-    nTime = GetTime();
-    m_pre_split = false;
-}
-
-CKeyPool::CKeyPool(const CPubKey& vchPubKeyIn, bool fInternalIn)
-{
-    nTime = GetTime();
-    vchPubKey = vchPubKeyIn;
-    fInternal = fInternalIn;
-    m_pre_split = false;
+    return GetDatabase().Backup(strDest);
 }
 
 CWalletKey::CWalletKey(int64_t nExpires)
@@ -4656,28 +4666,87 @@ bool CMerkleTx::AcceptToMemoryPool(bool fLimitFree, bool fRejectInsaneFee, bool 
 
 std::string CWallet::GetUniqueWalletBackupName() const
 {
-    return strprintf("%s%s", strWalletFile, DateTimeStrFormat(".%Y-%m-%d-%H-%M", GetTime()));
-}
-
-CWallet::CWallet()
-{
-    SetNull();
-}
-
-CWallet::CWallet(std::string strWalletFileIn, std::unique_ptr<WalletDatabase> databaseIn)
-{
-    SetNull();
-
-    strWalletFile = strWalletFileIn;
-    fFileBacked = true;
-
-    database = std::move(databaseIn);
+    return strprintf("%s%s", GetName(), DateTimeStrFormat(".%Y-%m-%d-%H-%M", GetTime()));
 }
 
 CWallet::~CWallet()
 {
     delete pwalletdbEncryption;
     delete pStakerStatus;
+}
+
+int CWallet::GetTxDepthInMainChain(const CWalletTx& wtx) const
+{
+    AssertLockHeld(cs_wallet);
+
+    if (const auto* confirmed = wtx.state<TxStateConfirmed>()) {
+        return GetLastBlockHeight() - confirmed->confirmed_block_height + 1;
+    }
+
+    if (const auto* conflicted = wtx.state<TxStateConflicted>()) {
+        return -1 * (GetLastBlockHeight() - conflicted->conflicting_block_height + 1);
+    }
+
+    return 0;
+}
+
+bool CWallet::IsTxLockedByInstantSend(const CWalletTx& wtx) const
+{
+    AssertLockHeld(cs_wallet);
+
+    if (wtx.fIsChainlocked) {
+        wtx.fIsInstantSendLocked = false;
+    } else if (!wtx.fIsInstantSendLocked) {
+        wtx.fIsInstantSendLocked = chain().isInstantSendLockedTx(wtx.GetHash().ToUint256());
+    }
+
+    return wtx.fIsInstantSendLocked;
+}
+
+bool CWallet::IsTxChainLocked(const CWalletTx& wtx) const
+{
+    AssertLockHeld(cs_wallet);
+
+    if (!wtx.fIsChainlocked) {
+        bool active{false};
+        int height{-1};
+
+        if (const auto* confirmed = wtx.state<TxStateConfirmed>()) {
+            if (chain().findBlock(
+                    confirmed->confirmed_block_hash,
+                    interfaces::FoundBlock().inActiveChain(active).height(height)) &&
+                active) {
+                wtx.fIsChainlocked =
+                    chain().hasChainLock(height, confirmed->confirmed_block_hash);
+            }
+        }
+    }
+
+    return wtx.fIsChainlocked;
+}
+
+int CWallet::GetTxBlocksToMaturity(const CWalletTx& wtx) const
+{
+    AssertLockHeld(cs_wallet);
+
+    if (!wtx.IsCoinBase() && !wtx.IsCoinStake()) {
+        return 0;
+    }
+
+    const int chain_depth = GetTxDepthInMainChain(wtx);
+    if (chain_depth < 0) {
+        return 0;
+    }
+
+    return std::max(
+        0,
+        (Params().GetConsensus().nCoinbaseMaturity + 1) - chain_depth);
+}
+
+bool CWallet::IsTxImmatureCoinBase(const CWalletTx& wtx) const
+{
+    AssertLockHeld(cs_wallet);
+    return GetTxBlocksToMaturity(wtx) > 0;
 }
 
 void CWallet::SetNull()
@@ -4985,3 +5054,5 @@ bool CWalletTx::IsFromMe(const isminefilter& filter) const
 {
     return (GetDebit(filter) > 0);
 }
+
+} // namespace wallet

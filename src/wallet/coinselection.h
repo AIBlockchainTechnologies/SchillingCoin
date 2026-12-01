@@ -7,6 +7,7 @@
 #define SCHILLINGCOIN_WALLET_COINSELECTION_H
 
 #include <consensus/amount.h>
+#include <outputtype.h>
 #include <policy/feerate.h>
 #include <primitives/transaction.h>
 #include <random.h>

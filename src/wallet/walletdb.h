@@ -37,17 +37,24 @@ class CWalletTx;
 class uint160;
 class uint256;
 
-/** Error statuses for the wallet database */
-enum DBErrors {
-    DB_LOAD_OK,
-    DB_CORRUPT,
-    DB_NONCRITICAL_ERROR,
-    DB_TOO_NEW,
-    DB_LOAD_FAIL,
-    DB_NEED_REWRITE
+/** Error statuses for the wallet database.
+ * Values are ordered by severity. When multiple errors occur, the most
+ * severe status, represented by the highest value, is returned.
+ */
+enum class DBErrors : int
+{
+    LOAD_OK = 0,
+    NEED_RESCAN = 1,
+    NEED_REWRITE = 2,
+    NONCRITICAL_ERROR = 3,
+    TOO_NEW = 4,
+    LOAD_FAIL = 5,
+    CORRUPT = 6,
 };
 
 namespace wallet {
+struct WalletContext;
+
 namespace DBKeys {
 
 extern const std::string MASTER_KEY;
@@ -58,6 +65,7 @@ extern const std::string PART_EXTKEYNAMED;
 extern const std::string PART_EXTKEYPACK;
 extern const std::string PART_FLAG;
 extern const std::string PART_LEXTKEYCK;
+extern const std::string LOCKED_UTXO;
 extern const std::string PART_LOCKEDBLINDOUTPUT;
 extern const std::string PART_LOCKEDUTXO;
 extern const std::string PART_STEALTHCHILDKEYPACK;
@@ -113,6 +121,12 @@ public:
     }
 };
 
+struct DbTxnListener
+{
+    std::function<void()> on_commit;
+    std::function<void()> on_abort;
+};
+
 /**
  * Access to the wallet database.
  *
@@ -165,7 +179,7 @@ public:
     bool WritePurpose(const std::string& strAddress, const std::string& purpose);
     bool ErasePurpose(const std::string& strAddress);
 
-    bool WriteTx(uint256 hash, const CWalletTx& wtx);
+    bool WriteTx(const CWalletTx& wtx);
     bool EraseTx(uint256 hash);
 
     bool WriteKey(const CPubKey& vchPubKey, const CPrivKey& vchPrivKey, const CKeyMetadata& keyMeta);
@@ -200,6 +214,9 @@ public:
     bool ErasePool(int64_t nPool);
 
     bool WriteMinVersion(int nVersion);
+
+    bool WriteLockedUTXO(const COutPoint& output);
+    bool EraseLockedUTXO(const COutPoint& output);
 
     /// This writes directly to the database, and will not update the CWallet's cached accounting entries!
     /// Use wallet.AddAccountingEntry instead, to write *and* update its caches.
@@ -267,6 +284,11 @@ public:
     //! Abort current transaction
     bool TxnAbort();
 
+    bool HasActiveTxn() { return m_batch->HasActiveTxn(); }
+
+    //! Registers db txn callback functions
+    void RegisterTxnListener(const DbTxnListener& l);
+
     //! Read wallet version
     bool ReadVersion(int& nVersion);
 
@@ -290,6 +312,10 @@ protected:
 
 private:
     bool WriteAccountingEntry(const uint64_t nAccEntryNum, const CAccountingEntry& acentry);
+
+    // External functions listening to the current db txn outcome.
+    // Listeners are cleared at the end of the transaction.
+    std::vector<DbTxnListener> m_txn_listeners;
 };
 
 /**
@@ -304,7 +330,7 @@ bool RunWithinTxn(wallet::WalletDatabase& database, std::string_view process_des
 bool AutoBackupWallet(CWallet& wallet, std::string& strBackupWarning, std::string& strBackupError);
 
 //! Compacts BDB state so that wallet.dat is self-contained (if there are changes)
-void MaybeCompactWalletDB();
+void MaybeCompactWalletDB(wallet::WalletContext& context);
 
 namespace wallet {
 

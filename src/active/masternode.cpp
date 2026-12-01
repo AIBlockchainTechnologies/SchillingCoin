@@ -1,4 +1,5 @@
 // Copyright (c) 2014-2025 The Dash Core developers
+// Copyright (c) 2026 The SchillingCoin developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -12,6 +13,7 @@
 #include <netbase.h>
 #include <protocol.h>
 #include <util/check.h>
+#include <util/log.h>
 
 namespace {
 bool GetLocal(CService& addr, const CNetAddr* paddrPeer)
@@ -57,9 +59,9 @@ CActiveMasternodeManager::CActiveMasternodeManager(CConnman& connman, CDetermini
     m_operator_sk{sk}
 {
     assert(sk.IsValid()); /* We can assume pk is valid if sk is valid */
-    LogPrintf("MASTERNODE:\n  blsPubKeyOperator legacy: %s\n  blsPubKeyOperator basic: %s\n",
-              m_operator_pk.ToString(/*specificLegacyScheme=*/true),
-              m_operator_pk.ToString(/*specificLegacyScheme=*/false));
+    LogInfo("MASTERNODE:\n  blsPubKeyOperator legacy: %s\n  blsPubKeyOperator basic: %s\n",
+            m_operator_pk.ToString(/*specificLegacyScheme=*/true),
+            m_operator_pk.ToString(/*specificLegacyScheme=*/false));
 }
 
 CActiveMasternodeManager::~CActiveMasternodeManager() = default;
@@ -120,7 +122,7 @@ void CActiveMasternodeManager::InitInternal(const CBlockIndex* pindex)
         // listen option is probably overwritten by something else, no good
         m_state = MasternodeState::SOME_ERROR;
         m_error = "Masternode must accept connections from outside. Make sure listen configuration option is not overwritten by some another parameter.";
-        LogPrintf("CActiveMasternodeManager::Init -- ERROR: %s\n", m_error);
+        LogError("CActiveMasternodeManager::Init -- ERROR: %s\n", m_error);
         return;
     }
 
@@ -146,24 +148,24 @@ void CActiveMasternodeManager::InitInternal(const CBlockIndex* pindex)
         return;
     }
 
-    LogPrintf("CActiveMasternodeManager::Init -- proTxHash=%s, proTx=%s\n", dmn->proTxHash.ToString(), dmn->ToString());
+    LogInfo("CActiveMasternodeManager::Init -- proTxHash=%s, proTx=%s\n", dmn->proTxHash.ToString(), dmn->ToString());
 
     if (m_service != dmn->pdmnState->netInfo->GetPrimary()) {
         m_state = MasternodeState::SOME_ERROR;
         m_error = "Local address does not match the address from ProTx";
-        LogPrintf("CActiveMasternodeManager::Init -- ERROR: %s\n", m_error);
+        LogError("CActiveMasternodeManager::Init -- ERROR: %s\n", m_error);
         return;
     }
 
     // Check socket connectivity
-    LogPrintf("CActiveMasternodeManager::Init -- Checking inbound connection to '%s'\n", m_service.ToStringAddrPort());
+    LogInfo("CActiveMasternodeManager::Init -- Checking inbound connection to '%s'\n", m_service.ToStringAddrPort());
     std::unique_ptr<Sock> sock{ConnectDirectly(m_service, /*manual_connection=*/true)};
     bool fConnected{sock && sock->IsSelectable(/*is_select=*/::g_socket_events_mode == SocketEventsMode::Select)};
     sock = std::make_unique<Sock>(INVALID_SOCKET);
     if (!fConnected && Params().RequireRoutableExternalIP()) {
         m_state = MasternodeState::SOME_ERROR;
         m_error = "Could not connect to " + m_service.ToStringAddrPort();
-        LogPrintf("CActiveMasternodeManager::Init -- ERROR: %s\n", m_error);
+        LogError("CActiveMasternodeManager::Init -- ERROR: %s\n", m_error);
         return;
     }
 
@@ -190,7 +192,7 @@ void CActiveMasternodeManager::UpdatedBlockTip(const CBlockIndex* pindexNew, con
             // skip this tip update and let the next one retry. Any other
             // exception means local EvoDB/list corruption and must not be
             // hidden, so it deliberately stays unhandled.
-            LogPrintf("CActiveMasternodeManager::%s -- masternode list unavailable: %s\n", __func__, e.what());
+            LogWarning("CActiveMasternodeManager::%s -- masternode list unavailable: %s\n", __func__, e.what());
             return;
         }
         auto reset = [this, pindexNew](MasternodeState state) -> void {
@@ -260,7 +262,7 @@ bool CActiveMasternodeManager::GetLocalAddress(CService& addrRet)
         // nothing and no live connections, can't do anything for now
         if (empty) {
             m_error = "Can't detect valid external address. Please consider using the externalip configuration option if problem persists. Make sure to use IPv4 address only.";
-            LogPrintf("CActiveMasternodeManager::GetLocalAddress -- ERROR: %s\n", m_error);
+            LogError("CActiveMasternodeManager::GetLocalAddress -- ERROR: %s\n", m_error);
             return false;
         }
     }

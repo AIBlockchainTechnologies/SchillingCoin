@@ -1,5 +1,6 @@
 // Copyright (c) 2014-2015 The ShadowCoin developers
 // Copyright (c) 2017-2024 The Particl Core developers
+// Copyright (c) 2026 The SchillingCoin developers
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -573,33 +574,6 @@ void CExtKeyPair::SetKeyCode(const unsigned char *pkey, const unsigned char *pco
     memset(vchFingerprint, 0, sizeof(vchFingerprint));
 }
 
-std::string CEKAStealthKey::ToStealthAddress() const
-{
-    // Return base58 encoded public stealth address
-
-    CStealthAddress sxAddr;
-    SetSxAddr(sxAddr);
-    return sxAddr.Encoded();
-}
-
-int CEKAStealthKey::SetSxAddr(CStealthAddress &sxAddr) const
-{
-    sxAddr.prefix.number_bits = nPrefixBits;
-    sxAddr.prefix.bitfield = nPrefix;
-    sxAddr.scan_pubkey = pkScan;
-    sxAddr.spend_pubkey = pkSpend;
-    sxAddr.scan_secret.Set(UCharCast(skScan.begin()), true);
-    return 0;
-}
-
-int CEKAStealthKey::ToRaw(std::vector<uint8_t> &raw) const
-{
-    // inefficient
-    CStealthAddress sxAddr;
-    SetSxAddr(sxAddr);
-    return sxAddr.ToRaw(raw);
-}
-
 std::string CStoredExtKey::GetIDString58() const
 {
     return HDKeyIDToString(kp.GetID());
@@ -637,12 +611,11 @@ int CExtKeyAccount::HaveSavedKey(const CKeyID &id)
     return HK_NO;
 }
 
-int CExtKeyAccount::HaveKey(const CKeyID &id, bool fUpdate, const CEKAKey *&pak, const CEKASCKey *&pasc, wallet::isminetype &ismine)
+int CExtKeyAccount::HaveKey(const CKeyID &id, bool fUpdate, const CEKAKey *&pak, wallet::isminetype &ismine)
 {
     // If fUpdate, promote key if found in look ahead
     LOCK(cs_account);
 
-    pasc = nullptr;
     AccKeyMap::const_iterator mi = mapKeys.find(id);
     if (mi != mapKeys.end()) {
         pak = &mi->second;
@@ -661,24 +634,6 @@ int CExtKeyAccount::HaveKey(const CKeyID &id, bool fUpdate, const CEKAKey *&pak,
     }
 
     pak = nullptr;
-    return HaveStealthKey(id, pasc, ismine);
-}
-
-int CExtKeyAccount::HaveStealthKey(const CKeyID &id, const CEKASCKey *&pasc, wallet::isminetype &ismine)
-{
-    LOCK(cs_account);
-
-    AccKeySCMap::const_iterator miSck = mapStealthChildKeys.find(id);
-    if (miSck != mapStealthChildKeys.end()) {
-        pasc = &miSck->second;
-        AccStealthKeyMap::const_iterator miSk = mapStealthKeys.find(pasc->idStealthKey);
-        if (miSk == mapStealthKeys.end()) {
-            ismine = wallet::ISMINE_NO;
-        } else {
-            ismine = IsMine(miSk->second.akSpend.nParent);
-        }
-        return HK_YES;
-    }
     ismine = wallet::ISMINE_NO;
     return HK_NO;
 }
@@ -686,8 +641,7 @@ int CExtKeyAccount::HaveStealthKey(const CKeyID &id, const CEKASCKey *&pasc, wal
 bool CExtKeyAccount::GetKey(const CKeyID &id, CKey &keyOut) const
 {
     CEKAKey ak;
-    CKeyID idStealth;
-    return GetKey(id, keyOut, ak, idStealth);
+    return GetKey(id, keyOut, ak) != KS_NONE;
 }
 
 bool CExtKeyAccount::GetKey(const CEKAKey &ak, CKey &keyOut) const
@@ -713,72 +667,43 @@ bool CExtKeyAccount::GetKey(const CEKAKey &ak, CKey &keyOut) const
     return true;
 }
 
-bool CExtKeyAccount::GetKey(const CEKASCKey &asck, CKey &keyOut) const
+int CExtKeyAccount::GetKey(const CKeyID &id, CKey &keyOut, CEKAKey &ak) const
 {
     LOCK(cs_account);
 
-    AccStealthKeyMap::const_iterator miSk = mapStealthKeys.find(asck.idStealthKey);
-    if (miSk == mapStealthKeys.end()) {
-        LogError("%s: CEKASCKey Stealth key not found.", __func__);
-        return false;
+    AccKeyMap::const_iterator mi = mapKeys.find(id);
+    if (mi == mapKeys.end()) {
+        return KS_NONE;
     }
 
-    return (0 == ExpandStealthChildKey(&miSk->second, asck.sShared, keyOut));
-}
-
-int CExtKeyAccount::GetKey(const CKeyID &id, CKey &keyOut, CEKAKey &ak, CKeyID &idStealth) const
-{
-    LOCK(cs_account);
-
-    int rv = KS_NONE;
-    AccKeyMap::const_iterator mi;
-    AccKeySCMap::const_iterator miSck;
-    if ((mi = mapKeys.find(id)) != mapKeys.end()) {
-        ak = mi->second;
-        if (!GetKey(ak, keyOut)) {
-            return KS_NONE;
-        }
-        rv = KS_ACCOUNT_CHAIN;
-    } else
-    if ((miSck = mapStealthChildKeys.find(id)) != mapStealthChildKeys.end()) {
-        idStealth = miSck->second.idStealthKey;
-        if (!GetKey(miSck->second, keyOut)) {
-            return KS_NONE;
-        }
-        rv = KS_STEALTH;
-    } else {
+    ak = mi->second;
+    if (!GetKey(ak, keyOut)) {
         return KS_NONE;
     }
 
     if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug) && keyOut.GetPubKey().GetID() != id) {
         LogError("Stored key mismatch.");
-        return false;
+        return KS_NONE;
     }
-    return rv;
+
+    return KS_ACCOUNT_CHAIN;
 }
 
 bool CExtKeyAccount::GetPubKey(const CKeyID &id, CPubKey &pkOut) const
 {
     LOCK(cs_account);
-    AccKeyMap::const_iterator mi;
-    AccKeySCMap::const_iterator miSck;
-    if ((mi = mapKeys.find(id)) != mapKeys.end()) {
-        if (!GetPubKey(mi->second, pkOut)) {
-            return false;
-        }
-    } else
-    if ((miSck = mapStealthChildKeys.find(id)) != mapStealthChildKeys.end()) {
-        if (!GetPubKey(miSck->second, pkOut)) {
-            return false;
-        }
-    } else {
+
+    AccKeyMap::const_iterator mi = mapKeys.find(id);
+    if (mi == mapKeys.end()) {
         return false;
     }
 
-    if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-        if (pkOut.GetID() != id) {
-            return errorN(1, "%s: Extracted public key mismatch.", __func__);
-        }
+    if (!GetPubKey(mi->second, pkOut)) {
+        return false;
+    }
+
+    if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug) && pkOut.GetID() != id) {
+        return errorN(1, "%s: Extracted public key mismatch.", __func__);
     }
 
     return true;
@@ -805,19 +730,6 @@ bool CExtKeyAccount::GetPubKey(const CEKAKey &ak, CPubKey &pkOut) const
     }
 
     return true;
-}
-
-bool CExtKeyAccount::GetPubKey(const CEKASCKey &asck, CPubKey &pkOut) const
-{
-    LOCK(cs_account);
-
-    AccStealthKeyMap::const_iterator miSk = mapStealthKeys.find(asck.idStealthKey);
-    if (miSk == mapStealthKeys.end()) {
-        LogError("%s: CEKASCKey Stealth key not in this account!", __func__);
-        return false;
-    }
-
-    return (0 == ExpandStealthChildPubKey(&miSk->second, asck.sShared, pkOut));
 }
 
 bool CExtKeyAccount::SaveKey(const CKeyID &id, const CEKAKey &keyIn)
@@ -854,9 +766,8 @@ bool CExtKeyAccount::SaveKey(const CKeyID &id, const CEKAKey &keyIn)
                 }
 
                 const CEKAKey *pak = nullptr;
-                const CEKASCKey *pasc = nullptr;
                 wallet::isminetype ismine;
-                if (HK_YES != HaveKey(pk.GetID(), false, pak, pasc, ismine)) {
+                if (HK_YES != HaveKey(pk.GetID(), false, pak, ismine)) {
                     break;
                 }
 
@@ -898,39 +809,6 @@ bool CExtKeyAccount::SaveKey(const CKeyID &id, const CEKAKey &keyIn)
         }
     }
 
-    return true;
-}
-
-bool CExtKeyAccount::SaveKey(const CKeyID &id, const CEKASCKey &keyIn)
-{
-    LOCK(cs_account);
-    AccKeySCMap::const_iterator mi = mapStealthChildKeys.find(id);
-    if (mi != mapStealthChildKeys.end()) {
-        return false; // Already saved
-    }
-
-    AccStealthKeyMap::const_iterator miSk = mapStealthKeys.find(keyIn.idStealthKey);
-    if (miSk == mapStealthKeys.end()) {
-        LogError("SaveKey(): CEKASCKey Stealth key not in this account!");
-        return false;
-    }
-
-    mapStealthChildKeys[id] = keyIn;
-
-    if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-        LogPrintf("SaveKey(): CEKASCKey %s, %s.\n", GetIDString58(), EncodeDestination(PKHash(id)));
-    }
-
-    return true;
-}
-
-bool CExtKeyAccount::IsLocked(const CEKAStealthKey &aks) const
-{
-    // TODO: check aks belongs to account??
-    CStoredExtKey *pc = GetChain(aks.akSpend.nParent);
-    if (pc && !pc->fLocked) {
-        return false;
-    }
     return true;
 }
 
@@ -1070,53 +948,6 @@ int CExtKeyAccount::ClearLookAhead()
         sek->nLastLookAhead = 0;
     }
     mapLookAhead.clear();
-
-    return 0;
-}
-
-int CExtKeyAccount::ExpandStealthChildKey(const CEKAStealthKey *aks, const CKey &sShared, CKey &kOut) const
-{
-    // Derive the secret key of the stealth address and then the secret key out
-
-    LOCK(cs_account);
-
-    if (!aks) {
-        return errorN(1, "%s: Sanity checks failed.", __func__);
-    }
-
-    CKey kSpend;
-    if (!GetKey(aks->akSpend, kSpend)) {
-        return errorN(1, "%s: GetKey() failed.", __func__);
-    }
-
-    if (StealthSharedToSecretSpend(sShared, kSpend, kOut) != 0) {
-        return errorN(1, "%s: StealthSharedToSecretSpend() failed.", __func__);
-    }
-
-    return 0;
-}
-
-int CExtKeyAccount::ExpandStealthChildPubKey(const CEKAStealthKey *aks, const CKey &sShared, CPubKey &pkOut) const
-{
-    // Works with locked wallet
-
-    LOCK(cs_account);
-
-    if (!aks) {
-        return errorN(1, "%s: Sanity checks failed.", __func__);
-    }
-
-    ec_point pkExtract;
-
-    if (StealthSharedToPublicKey(aks->pkSpend, sShared, pkExtract) != 0) {
-        return errorN(1, "%s: StealthSharedToPublicKey() failed.", __func__);
-    }
-
-    pkOut = CPubKey(pkExtract);
-
-    if (!pkOut.IsValid()) {
-        return errorN(1, "%s: Invalid public key.", __func__);
-    }
 
     return 0;
 }

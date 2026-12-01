@@ -35,32 +35,6 @@ public:
     }
 };
 
-bool CHDWalletDB::WriteStealthKeyMeta(const CKeyID &keyId, const CStealthKeyMetadata &sxKeyMeta)
-{
-    return WriteIC(std::make_pair(std::string("sxkm"), keyId), sxKeyMeta, true);
-};
-
-bool CHDWalletDB::EraseStealthKeyMeta(const CKeyID &keyId)
-{
-    return EraseIC(std::make_pair(std::string("sxkm"), keyId));
-};
-
-bool CHDWalletDB::WriteStealthAddress(const CStealthAddress &sxAddr)
-{
-    return WriteIC(std::make_pair(DBKeys::PART_SXADDR, sxAddr.scan_pubkey), sxAddr, true);
-};
-
-bool CHDWalletDB::ReadStealthAddress(CStealthAddress& sxAddr)
-{
-    // Set scan_pubkey before reading
-    return m_batch->Read(std::make_pair(DBKeys::PART_SXADDR, sxAddr.scan_pubkey), sxAddr);
-};
-
-bool CHDWalletDB::EraseStealthAddress(const CStealthAddress& sxAddr)
-{
-    return EraseIC(std::make_pair(DBKeys::PART_SXADDR, sxAddr.scan_pubkey));
-};
-
 bool CHDWalletDB::ReadNamedExtKeyId(const std::string &name, CKeyID &identifier)
 {
     return m_batch->Read(std::make_pair(DBKeys::PART_EXTKEYNAMED, name), identifier);
@@ -101,26 +75,6 @@ bool CHDWalletDB::WriteExtKeyPack(const CKeyID &identifier, const uint32_t nPack
     return WriteIC(PackKey("epak", identifier, nPack), ekPak, true);
 };
 
-bool CHDWalletDB::ReadExtStealthKeyPack(const CKeyID &identifier, const uint32_t nPack, std::vector<CEKAStealthKeyPack> &aksPak)
-{
-    return m_batch->Read(PackKey(DBKeys::PART_SXADDRKEYPACK, identifier, nPack), aksPak);
-};
-
-bool CHDWalletDB::WriteExtStealthKeyPack(const CKeyID &identifier, const uint32_t nPack, const std::vector<CEKAStealthKeyPack> &aksPak)
-{
-    return WriteIC(PackKey(DBKeys::PART_SXADDRKEYPACK, identifier, nPack), aksPak, true);
-};
-
-bool CHDWalletDB::ReadExtStealthKeyChildPack(const CKeyID &identifier, const uint32_t nPack, std::vector<CEKASCKeyPack> &asckPak)
-{
-    return m_batch->Read(PackKey("ecpk", identifier, nPack), asckPak);
-};
-
-bool CHDWalletDB::WriteExtStealthKeyChildPack(const CKeyID &identifier, const uint32_t nPack, const std::vector<CEKASCKeyPack> &asckPak)
-{
-    return WriteIC(PackKey("ecpk", identifier, nPack), asckPak, true);
-};
-
 bool CHDWalletDB::ReadFlag(const std::string &name, int32_t &nValue)
 {
     return m_batch->Read(std::make_pair(DBKeys::PART_FLAG, name), nValue);
@@ -149,36 +103,6 @@ bool CHDWalletDB::ReadExtKeyIndex(uint32_t id, CKeyID &identifier)
 bool CHDWalletDB::WriteExtKeyIndex(uint32_t id, const CKeyID &identifier)
 {
     return WriteIC(std::make_pair(std::string("ine"), id), identifier, true);
-};
-
-bool CHDWalletDB::ReadStealthAddressIndex(uint32_t id, CStealthAddressIndexed &sxi)
-{
-    return m_batch->Read(std::make_pair(std::string("ins"), id), sxi);
-};
-
-bool CHDWalletDB::WriteStealthAddressIndex(uint32_t id, const CStealthAddressIndexed &sxi)
-{
-    return WriteIC(std::make_pair(std::string("ins"), id), sxi, true);
-};
-
-bool CHDWalletDB::ReadStealthAddressIndexReverse(const uint160 &hash, uint32_t &id)
-{
-    return m_batch->Read(std::make_pair(std::string("ris"), hash), id);
-};
-
-bool CHDWalletDB::WriteStealthAddressIndexReverse(const uint160 &hash, uint32_t id)
-{
-    return WriteIC(std::make_pair(std::string("ris"), hash), id, true);
-};
-
-bool CHDWalletDB::ReadStealthAddressLink(const CKeyID &keyId, uint32_t &id)
-{
-    return m_batch->Read(std::make_pair(std::string("lns"), keyId), id);
-};
-
-bool CHDWalletDB::WriteStealthAddressLink(const CKeyID &keyId, uint32_t id)
-{
-    return WriteIC(std::make_pair(std::string("lns"), keyId), id, true);
 };
 
 bool CHDWalletDB::WriteAddressBookEntry(const std::string &sKey, const wallet::CAddressBookData &data)

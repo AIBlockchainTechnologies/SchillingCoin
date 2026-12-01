@@ -11,9 +11,11 @@
 #include "optional.h"
 #include "policy/feerate.h"
 #include "primitives/transaction.h"
+#include "script/signingprovider.h"
 #include "script/standard.h"
 #include "util/fees.h"
 
+#include <map>
 #include <set>
 #include <vector>
 
@@ -71,28 +73,30 @@ public:
     //! Maximum chain depth for available coins.
     int m_max_depth;
 
+    //! Signing provider used for spend-size estimation of external inputs.
+    FlatSigningProvider m_external_provider;
+
     CCoinControl();
-
     void SetNull();
-
     bool HasSelected() const;
-
     bool IsSelected(const COutPoint& output) const;
-
+    bool IsExternalSelected(const COutPoint& output) const;
+    std::optional<CTxOut> GetExternalOutput(const COutPoint& outpoint) const;
     void Select(const COutPoint& output);
-
+    void SelectExternal(const COutPoint& outpoint, const CTxOut& txout);
     void UnSelect(const COutPoint& output);
-
     void UnSelectAll();
-
     void ListSelected(std::vector<COutPoint>& outpoints) const;
-
     unsigned int QuantitySelected() const;
-
     void SetSelection(const std::set<COutPoint>& selected);
+    void SetInputWeight(const COutPoint& outpoint, int64_t weight);
+    bool HasInputWeight(const COutPoint& outpoint) const;
+    int64_t GetInputWeight(const COutPoint& outpoint) const;
 
 private:
     std::set<COutPoint> m_selected;
+    std::map<COutPoint, CTxOut> m_external_txouts;
+    std::map<COutPoint, int64_t> m_input_weights;
 };
 
 #endif // SCHILLINGCOIN_WALLET_COINCONTROL_H

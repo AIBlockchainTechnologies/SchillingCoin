@@ -195,6 +195,7 @@ public:
      * externally and came in through the network or sendrawtransaction RPC.
      */
     bool fFromMe;
+    std::string strFromAccount;
     int64_t nOrderPos; //!< position in ordered transaction list
     std::multimap<int64_t, CWalletTx*>::const_iterator m_it_wtxOrdered;
 
@@ -232,6 +233,7 @@ public:
         nTimeReceived = 0;
         nTimeSmart = 0;
         fFromMe = false;
+        strFromAccount.clear();
         fChangeCached = false;
         fIsChainlocked = false;
         fIsInstantSendLocked = false;
@@ -247,9 +249,9 @@ public:
     {
         mapValue_t mapValueCopy = mapValue;
 
-        mapValueCopy["fromaccount"] = "";
+        mapValueCopy["fromaccount"] = strFromAccount;
         if (nOrderPos != -1) {
-            mapValueCopy["n"] = ToString(nOrderPos);
+            mapValueCopy["n"] = util::ToString(nOrderPos);
         }
         if (nTimeSmart) {
             mapValueCopy["timesmart"] = strprintf("%u", nTimeSmart);
@@ -277,9 +279,10 @@ public:
 
         m_state = TxStateInterpretSerialized({serialized_block_hash, serializedIndex});
 
+        strFromAccount = mapValue["fromaccount"];
         const auto it_op = mapValue.find("n");
         nOrderPos = (it_op != mapValue.end()) ? LocaleIndependentAtoi<int64_t>(it_op->second) : -1;
-        nTimeSmart = mapValue.count("timesmart") ? (unsigned int)LocaleIndependentAtoi<int64_t>(mapValue["timesmart"]) : 0;
+        nTimeSmart = mapValue.count("timesmart") ? static_cast<unsigned int>(LocaleIndependentAtoi<int64_t>(mapValue["timesmart"])) : 0;
 
         mapValue.erase("fromaccount");
         mapValue.erase("spent");
@@ -317,8 +320,9 @@ public:
     bool isConflicted() const { return state<TxStateConflicted>(); }
     bool isUnconfirmed() const { return !isAbandoned() && !isConflicted() && !isConfirmed(); }
     bool isConfirmed() const { return state<TxStateConfirmed>(); }
-    const uint256& GetHash() const LIFETIMEBOUND { return tx->GetHash(); }
+    const Txid& GetHash() const LIFETIMEBOUND { return tx->GetHash(); }
     bool IsCoinBase() const { return tx->IsCoinBase(); }
+    bool IsCoinStake() const { return tx->IsCoinStake(); }
 
     // Disable copying of CWalletTx objects to prevent bugs where instances get
     // copied in and out of the mapWallet map, and fields are updated in the

@@ -18,6 +18,23 @@
 #include <limits>
 #include <stdexcept>
 
+namespace wallet {
+
+CKeyPool::CKeyPool()
+    : nTime(GetTime()),
+      fInternal(false),
+      m_pre_split(false)
+{
+}
+
+CKeyPool::CKeyPool(const CPubKey& vchPubKeyIn, bool fInternalIn)
+    : nTime(GetTime()),
+      vchPubKey(vchPubKeyIn),
+      fInternal(fInternalIn),
+      m_pre_split(false)
+{
+}
+
 static int64_t GetOldestKeyTimeInPool(const std::set<int64_t>& keypool_set, WalletBatch& batch)
 {
     if (keypool_set.empty()) {
@@ -457,3 +474,5 @@ SigningResult ScriptPubKeyMan::SignMessage(const std::string& message, const PKH
 
     return SigningResult::OK;
 }
+
+} // namespace wallet

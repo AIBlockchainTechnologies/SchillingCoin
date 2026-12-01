@@ -34,8 +34,8 @@
 #include <boost/thread.hpp>
 #include <boost/version.hpp>
 
-namespace
-{
+namespace wallet {
+namespace {
 
 /**
  * Make sure the database has a unique file ID within the environment.
@@ -1479,3 +1479,5 @@ std::unique_ptr<WalletDatabase> MakeMockBerkeleyDatabase()
         "",
         true /* mock */);
 }
+
+} // namespace wallet

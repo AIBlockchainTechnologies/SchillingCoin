@@ -39,6 +39,11 @@ class uint256;
 enum class FeeReason;
 enum class OutputType;
 struct bilingual_str;
+
+namespace node {
+struct NodeContext;
+} // namespace node
+
 namespace wallet {
 struct CreatedTransactionResult;
 class CCoinControl;
@@ -267,6 +272,33 @@ public:
     //! Get max tx fee.
     virtual CAmount getDefaultMaxTxFee() = 0;
 
+    //! Get balance of locked wallet coins.
+    virtual CAmount getLockedBalance() = 0;
+
+    //! Get delegated balance controlled by this wallet.
+    virtual CAmount getDelegatedBalance() = 0;
+
+    //! Get cold-staking balance controlled by this wallet.
+    virtual CAmount getColdStakingBalance() = 0;
+
+    //! Return whether the wallet is unlocked for staking only.
+    virtual bool getWalletUnlockStakingOnly() = 0;
+
+    //! Set whether the wallet is unlocked for staking only.
+    virtual void setWalletUnlockStakingOnly(bool unlock) = 0;
+
+    //! Return whether the wallet has recently attempted staking.
+    virtual bool isStakingActive() = 0;
+
+    //! Return whether the wallet uses a custom transaction fee.
+    virtual bool getUseCustomFee() = 0;
+
+    //! Return the wallet custom transaction fee.
+    virtual CAmount getCustomFee() = 0;
+
+    //! Set and persist the wallet custom transaction fee.
+    virtual bool setCustomFee(bool use_custom_fee, CAmount custom_fee) = 0;
+
     // Remove wallet.
     virtual void remove() = 0;
 
@@ -375,19 +407,33 @@ struct WalletTx
 {
     CTransactionRef tx;
     std::vector<bool> txin_is_mine;
+    std::vector<bool> txin_is_watch_only;
+    std::vector<bool> txin_p2cs_is_spendable;
+    std::vector<CTxDestination> txin_p2cs_owner_address;
     std::vector<bool> txout_is_mine;
+    std::vector<bool> txout_is_watch_only;
     std::vector<bool> txout_is_change;
     std::vector<CTxDestination> txout_address;
     std::vector<bool> txout_address_is_mine;
+    std::vector<bool> txout_p2cs_is_spendable;
+    std::vector<CTxDestination> txout_p2cs_owner_address;
     CAmount credit;
     CAmount debit;
     CAmount change;
+    CAmount cold_staking_credit;
+    CAmount cold_staking_debit;
+    CAmount stake_delegation_credit;
+    CAmount stake_delegation_debit;
     int64_t time;
     std::optional<std::string> from; // Deprecated
     std::optional<std::string> message; // Deprecated
     std::optional<std::string> comment;
     std::optional<std::string> comment_to;
     bool is_coinbase;
+    bool is_coinstake;
+    bool is_from_me;
+    bool has_p2cs_inputs;
+    bool has_p2cs_outputs;
 
     bool operator<(const WalletTx& a) const { return tx->GetHash() < a.tx->GetHash(); }
 };
@@ -398,11 +444,13 @@ struct WalletTxStatus
     int block_height;
     int blocks_to_maturity;
     int depth_in_main_chain;
+    int request_count;
     unsigned int time_received;
     uint32_t lock_time;
     bool is_trusted;
     bool is_abandoned;
     bool is_coinbase;
+    bool is_coinstake;
     bool is_in_main_chain;
 };
 
@@ -421,7 +469,7 @@ std::unique_ptr<Wallet> MakeWallet(wallet::WalletContext& context, const std::sh
 
 //! Return implementation of ChainClient interface for a wallet loader. This
 //! function will be undefined in builds where ENABLE_WALLET is false.
-std::unique_ptr<WalletLoader> MakeWalletLoader(Chain& chain, ArgsManager& args);
+std::unique_ptr<WalletLoader> MakeWalletLoader(Chain& chain, ArgsManager& args, node::NodeContext& node_context);
 
 } // namespace interfaces
 

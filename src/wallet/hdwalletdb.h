@@ -21,10 +21,7 @@ struct CAddressBookData;
 using namespace wallet;
 
 class CEKAKeyPack;
-class CEKASCKeyPack;
-class CEKAStealthKeyPack;
 class CExtKeyAccount;
-class CStealthAddress;
 class CStoredExtKey;
 class CEKLKey;
 class uint160;
@@ -337,13 +334,6 @@ public:
         return 0;
     }
 
-    bool WriteStealthKeyMeta(const CKeyID &keyId, const CStealthKeyMetadata &sxKeyMeta);
-    bool EraseStealthKeyMeta(const CKeyID &keyId);
-
-    bool WriteStealthAddress(const CStealthAddress &sxAddr);
-    bool ReadStealthAddress(CStealthAddress &sxAddr);
-    bool EraseStealthAddress(const CStealthAddress &sxAddr);
-
     bool ReadNamedExtKeyId(const std::string &name, CKeyID &identifier);
     bool WriteNamedExtKeyId(const std::string &name, const CKeyID &identifier);
 
@@ -356,30 +346,14 @@ public:
     bool ReadExtKeyPack(const CKeyID &identifier, const uint32_t nPack, std::vector<CEKAKeyPack> &ekPak);
     bool WriteExtKeyPack(const CKeyID &identifier, const uint32_t nPack, const std::vector<CEKAKeyPack> &ekPak);
 
-    bool ReadExtStealthKeyPack(const CKeyID &identifier, const uint32_t nPack, std::vector<CEKAStealthKeyPack> &aksPak);
-    bool WriteExtStealthKeyPack(const CKeyID &identifier, const uint32_t nPack, const std::vector<CEKAStealthKeyPack> &aksPak);
-
-    bool ReadExtStealthKeyChildPack(const CKeyID &identifier, const uint32_t nPack, std::vector<CEKASCKeyPack> &asckPak);
-    bool WriteExtStealthKeyChildPack(const CKeyID &identifier, const uint32_t nPack, const std::vector<CEKASCKeyPack> &asckPak);
-
     bool ReadFlag(const std::string &name, int32_t &nValue);
+
     bool WriteFlag(const std::string &name, int32_t nValue);
     bool EraseFlag(const std::string &name);
     bool WriteWalletFlags(const uint64_t flags);
 
     bool ReadExtKeyIndex(uint32_t id, CKeyID &identifier);
     bool WriteExtKeyIndex(uint32_t id, const CKeyID &identifier);
-
-    bool ReadStealthAddressIndex(uint32_t id, CStealthAddressIndexed &sxi);
-    bool WriteStealthAddressIndex(uint32_t id, const CStealthAddressIndexed &sxi);
-
-    bool ReadStealthAddressIndexReverse(const uint160 &hash, uint32_t &id);
-    bool WriteStealthAddressIndexReverse(const uint160 &hash, uint32_t id);
-
-    //bool GetStealthAddressIndex(const CStealthAddressIndexed &sxi, uint32_t &id); // Get stealth index or create new index if none found
-
-    bool ReadStealthAddressLink(const CKeyID &keyId, uint32_t &id);
-    bool WriteStealthAddressLink(const CKeyID &keyId, uint32_t id);
 
     bool WriteAddressBookEntry(const std::string &sKey, const wallet::CAddressBookData &data);
     bool EraseAddressBookEntry(const std::string &sKey);

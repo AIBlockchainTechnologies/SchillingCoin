@@ -12,6 +12,7 @@ include Makefile.qt_locale.include
 QT_FORMS_UI = \
   qt/forms/addressbookpage.ui \
   qt/forms/askpassphrasedialog.ui \
+  qt/forms/createwalletdialog.ui \
   qt/forms/startoptionsdialog.ui \
   qt/forms/startoptions.ui \
   qt/forms/startoptionsrestore.ui \
@@ -77,6 +78,7 @@ QT_MOC_CPP = \
   qt/moc_addressbookpage.cpp \
   qt/moc_addresstablemodel.cpp \
   qt/moc_askpassphrasedialog.cpp \
+  qt/moc_createwalletdialog.cpp \
   qt/moc_startoptionsdialog.cpp \
   qt/moc_startoptions.cpp \
   qt/moc_startoptionsrestore.cpp \
@@ -101,6 +103,7 @@ QT_MOC_CPP = \
   qt/moc_optionsdialog.cpp \
   qt/moc_optionsmodel.cpp \
   qt/moc_peertablemodel.cpp \
+  qt/moc_peertablesortproxy.cpp \
   qt/moc_paymentserver.cpp \
   qt/moc_qvalidatedlineedit.cpp \
   qt/moc_qvaluecombobox.cpp \
@@ -112,6 +115,7 @@ QT_MOC_CPP = \
   qt/moc_transactionfilterproxy.cpp \
   qt/moc_transactiontablemodel.cpp \
   qt/moc_utilitydialog.cpp \
+  qt/moc_walletcontroller.cpp \
   qt/moc_walletmodel.cpp \
   qt/schillingcoin/moc_loadingdialog.cpp \
   qt/schillingcoin/moc_pwidget.cpp \
@@ -193,6 +197,7 @@ SCHILLINGCOIN_QT_H = \
   qt/clientmodel.h \
   qt/coincontroldialog.h \
   qt/coincontroltreewidget.h \
+  qt/createwalletdialog.h \
   qt/csvmodelwriter.h \
   qt/editaddressdialog.h \
   qt/guiconstants.h \
@@ -207,11 +212,13 @@ SCHILLINGCOIN_QT_H = \
   qt/optionsmodel.h \
   qt/paymentserver.h \
   qt/peertablemodel.h \
+  qt/peertablesortproxy.h \
   qt/platformstyle.h \
   qt/qvalidatedlineedit.h \
   qt/qvaluecombobox.h \
   qt/recentrequeststablemodel.h \
   qt/rpcconsole.h \
+  qt/sendcoinsrecipient.h \
   qt/splashscreen.h \
   qt/startoptionsdialog.h \
   qt/startoptions.h \
@@ -225,6 +232,7 @@ SCHILLINGCOIN_QT_H = \
   qt/transactionrecord.h \
   qt/transactiontablemodel.h \
   qt/utilitydialog.h \
+  qt/walletcontroller.h \
   qt/walletmodel.h \
   qt/walletmodeltransaction.h \
   qt/schillingcoin/prunnable.h \
@@ -497,8 +505,6 @@ RES_ICONS = \
   qt/schillingcoin/res/img/ani-loading-dark.gif \
   qt/schillingcoin/res/img/ani-loading.gif
 
-
-
 SCHILLINGCOIN_QT_BASE_CPP = \
   qt/bantablemodel.cpp \
   qt/bitcoinaddressvalidator.cpp \
@@ -513,6 +519,7 @@ SCHILLINGCOIN_QT_BASE_CPP = \
   qt/optionsdialog.cpp \
   qt/optionsmodel.cpp \
   qt/peertablemodel.cpp \
+  qt/peertablesortproxy.cpp \
   qt/platformstyle.cpp \
   qt/qvalidatedlineedit.cpp \
   qt/qvaluecombobox.cpp \
@@ -535,6 +542,7 @@ SCHILLINGCOIN_QT_WALLET_CPP = \
   qt/askpassphrasedialog.cpp \
   qt/coincontroldialog.cpp \
   qt/coincontroltreewidget.cpp \
+  qt/createwalletdialog.cpp \
   qt/editaddressdialog.cpp \
   qt/openuridialog.cpp \
   qt/paymentserver.cpp \
@@ -543,6 +551,7 @@ SCHILLINGCOIN_QT_WALLET_CPP = \
   qt/transactionfilterproxy.cpp \
   qt/transactionrecord.cpp \
   qt/transactiontablemodel.cpp \
+  qt/walletcontroller.cpp \
   qt/walletmodel.cpp \
   qt/walletmodeltransaction.cpp \
   qt/schillingcoin/loadingdialog.cpp \
@@ -603,7 +612,6 @@ SCHILLINGCOIN_QT_WALLET_CPP = \
   qt/schillingcoin/welcomecontentwidget.cpp \
   qt/schillingcoin/splash.cpp
 
-
 SCHILLINGCOIN_QT_CPP = $(SCHILLINGCOIN_QT_BASE_CPP)
 if TARGET_WINDOWS
 SCHILLINGCOIN_QT_CPP += $(SCHILLINGCOIN_QT_WINDOWS_CPP)
@@ -652,7 +660,7 @@ qt_schillingcoin_qt_CPPFLAGS = $(AM_CPPFLAGS) $(SCHILLINGCOIN_INCLUDES) $(SCHILL
   $(QT_INCLUDES) $(QR_CFLAGS) $(SVG_CFLAGS) $(CHARTS_CFLAGS)
 qt_schillingcoin_qt_CXXFLAGS = $(AM_CXXFLAGS) $(QT_PIE_FLAGS)
 
-qt_schillingcoin_qt_SOURCES = qt/schillingcoin.cpp
+qt_schillingcoin_qt_SOURCES = qt/schillingcoin.cpp init/schillingcoin-qt.cpp
 if TARGET_DARWIN
   qt_schillingcoin_qt_SOURCES += $(SCHILLINGCOIN_MM)
 endif

@@ -618,7 +618,7 @@ endif()
 
 link_directories(${CMAKE_BINARY_DIR})
 
-set(schillingcoind_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/init/bitcoind.cpp ${CMAKE_CURRENT_SOURCE_DIR}/src/schillingcoind.cpp)
+set(schillingcoind_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/init/schillingcoind.cpp ${CMAKE_CURRENT_SOURCE_DIR}/src/schillingcoind.cpp)
 if($ENV{target} MATCHES "Windows")
     list(APPEND schillingcoind_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/schillingcoind-res.rc)
 endif()

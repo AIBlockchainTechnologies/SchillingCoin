@@ -11,7 +11,6 @@
 
 #include <key.h>
 #include <key/keyutil.h>
-#include <key/stealth.h>
 #include <key/types.h>
 #include <logging.h>
 #include <script/ismine.h>
@@ -27,7 +26,6 @@ static const uint32_t DEFAULT_LOOKAHEAD_SIZE = 64;
 static const uint32_t BIP44_PURPOSE = (((uint32_t)44) | (1 << 31));
 
 typedef std::map<uint8_t, std::vector<uint8_t> > mapEKValue_t;
-
 
 enum EKAddonValueTypes
 {
@@ -73,7 +71,7 @@ enum ExtKeyFlagTypes
 
 enum HaveKeyResult {HK_NO = 0, HK_YES, HK_LOOKAHEAD, HK_LOOKAHEAD_DO_UPDATE};
 
-enum KeySourceTypes {KS_NONE = 0, KS_ACCOUNT_CHAIN, KS_STEALTH, KS_LEGACY, KS_LOOSE_CHAIN};
+enum KeySourceTypes {KS_NONE = 0, KS_ACCOUNT_CHAIN, KS_LEGACY, KS_LOOSE_CHAIN};
 
 struct CExtPubKey {
     unsigned char version[4];
@@ -507,117 +505,6 @@ public:
     uint32_t nKey{0};
 };
 
-
-class CEKASCKey
-{
-// Key derived from stealth key
-public:
-    CEKASCKey() {};
-    CEKASCKey(CKeyID &idStealthKey_, CKey &sShared_) : idStealthKey(idStealthKey_), sShared(sShared_) {};
-
-    template<typename Stream>
-    void Serialize(Stream &s) const
-    {
-        s << idStealthKey;
-        s.write(AsBytes(Span{(char*)sShared.begin(), EC_SECRET_SIZE}));
-        std::string obsolete_label;
-        s << obsolete_label;
-    }
-    template <typename Stream>
-    void Unserialize(Stream &s)
-    {
-        s >> idStealthKey;
-        sShared.MakeKeyData();
-        s.read(AsWritableBytes(Span{(char*)sShared.begin(), EC_SECRET_SIZE}));
-        sShared.SetFlags(true);
-        std::string obsolete_label;
-        s >> obsolete_label;
-    }
-    // TODO: store an offset instead of the full id of the stealth address
-    CKeyID idStealthKey; // id of parent stealth key (received on)
-    CKey sShared;
-};
-
-class CEKAStealthKey
-{
-public:
-    CEKAStealthKey() {};
-    CEKAStealthKey(uint32_t nScanParent_, uint32_t nScanKey_, const CKey &scanSecret_,
-        uint32_t nSpendParent_, uint32_t nSpendKey_, const CPubKey &pkSpendSecret,
-        uint8_t nPrefixBits_, uint32_t nPrefix_)
-    {
-        // Spend secret is not stored
-        nFlags = 0;
-        nScanParent = nScanParent_;
-        nScanKey = nScanKey_;
-        skScan = scanSecret_;
-        CPubKey pk = skScan.GetPubKey();
-        pkScan.resize(pk.size());
-        memcpy(&pkScan[0], pk.begin(), pk.size());
-
-        akSpend = CEKAKey(nSpendParent_, nSpendKey_);
-        pk = pkSpendSecret;
-        pkSpend.resize(pk.size());
-        memcpy(&pkSpend[0], pk.begin(), pk.size());
-
-        nPrefixBits = nPrefixBits_;
-        nPrefix = nPrefix_;
-    };
-
-    std::string ToStealthAddress() const;
-    int SetSxAddr(CStealthAddress &sxAddr) const;
-
-    int ToRaw(std::vector<uint8_t> &raw) const;
-
-    CKeyID GetID() const
-    {
-        // Not likely to be called very often
-        return skScan.GetPubKey().GetID();
-    };
-
-    template<typename Stream>
-    void Serialize(Stream &s) const
-    {
-        s << nFlags;
-        s << sLabel;
-        s << nScanParent;
-        s << nScanKey;
-        s << skScan;
-        s << akSpend;
-        s << pkScan;
-        s << pkSpend;
-        s << nPrefixBits;
-        s << nPrefix;
-    };
-    template <typename Stream>
-    void Unserialize(Stream &s)
-    {
-        s >> nFlags;
-        s >> sLabel;
-        s >> nScanParent;
-        s >> nScanKey;
-        s >> skScan;
-        s >> akSpend;
-        s >> pkScan;
-        s >> pkSpend;
-        s >> nPrefixBits;
-        s >> nPrefix;
-    };
-
-    uint8_t nFlags; // options of CStealthAddress
-    std::string sLabel;
-    uint32_t nScanParent; // vExtKeys
-    uint32_t nScanKey;
-    CKey skScan;
-    CEKAKey akSpend;
-
-    ec_point pkScan;
-    ec_point pkSpend;
-
-    uint8_t nPrefixBits;
-    uint32_t nPrefix;
-};
-
 class CEKAKeyPack
 {
 public:
@@ -641,57 +528,8 @@ public:
     CEKAKey ak;
 };
 
-class CEKASCKeyPack
-{
-public:
-    CEKASCKeyPack() {};
-    CEKASCKeyPack(CKeyID id_, const CEKASCKey &asck_) : id(id_), asck(asck_) {};
-
-    template<typename Stream>
-    void Serialize(Stream &s) const
-    {
-        s << id;
-        s << asck;
-    };
-    template <typename Stream>
-    void Unserialize(Stream &s)
-    {
-        s >> id;
-        s >> asck;
-    };
-
-    CKeyID id;
-    CEKASCKey asck;
-};
-
-class CEKAStealthKeyPack
-{
-public:
-    CEKAStealthKeyPack() {};
-    CEKAStealthKeyPack(CKeyID id_, const CEKAStealthKey &aks_) : id(id_), aks(aks_) {};
-
-    template<typename Stream>
-    void Serialize(Stream &s) const
-    {
-        s << id;
-        s << aks;
-    };
-    template <typename Stream>
-    void Unserialize(Stream &s)
-    {
-        s >> id;
-        s >> aks;
-    };
-
-    CKeyID id;
-    CEKAStealthKey aks;
-};
-
-
 typedef std::map<CKeyID, CEKLKey> LooseKeyMap;
 typedef std::map<CKeyID, CEKAKey> AccKeyMap;
-typedef std::map<CKeyID, CEKASCKey> AccKeySCMap;
-typedef std::map<CKeyID, CEKAStealthKey> AccStealthKeyMap;
 
 class CExtKeyAccount
 { // stored by idAccount
@@ -700,12 +538,9 @@ public:
     {
         nActiveExternal = 0xFFFFFFFF;
         nActiveInternal = 0xFFFFFFFF;
-        nActiveStealth = 0xFFFFFFFF;
         nHeightCheckedUncrypted = 0;
         nFlags = 0;
         nPack = 0;
-        nPackStealth = 0;
-        nPackStealthKeys = 0;
     };
 
     int FreeChains()
@@ -730,23 +565,17 @@ public:
     };
 
     int HaveSavedKey(const CKeyID &id);
-    int HaveKey(const CKeyID &id, bool fUpdate, const CEKAKey *&pak, const CEKASCKey *&pasc, wallet::isminetype &ismine);
-    int HaveStealthKey(const CKeyID &id, const CEKASCKey *&pasc, wallet::isminetype &ismine);
+    int HaveKey(const CKeyID &id, bool fUpdate, const CEKAKey *&pak, wallet::isminetype &ismine);
+
     bool GetKey(const CKeyID &id, CKey &keyOut) const;
     bool GetKey(const CEKAKey &ak, CKey &keyOut) const;
-    bool GetKey(const CEKASCKey &asck, CKey &keyOut) const;
 
-    int GetKey(const CKeyID &id, CKey &keyOut, CEKAKey &ak, CKeyID &idStealth) const;
-
+    int GetKey(const CKeyID &id, CKey &keyOut, CEKAKey &ak) const;
 
     bool GetPubKey(const CKeyID &id, CPubKey &pkOut) const;
     bool GetPubKey(const CEKAKey &ak, CPubKey &pkOut) const;
-    bool GetPubKey(const CEKASCKey &asck, CPubKey &pkOut) const;
 
     bool SaveKey(const CKeyID &id, const CEKAKey &keyIn);
-    bool SaveKey(const CKeyID &id, const CEKASCKey &keyIn);
-
-    bool IsLocked(const CEKAStealthKey &aks) const;
 
     bool GetChainNum(CStoredExtKey *p, uint32_t &nChain) const
     {
@@ -776,11 +605,6 @@ public:
     CStoredExtKey *ChainInternal()
     {
         return GetChain(nActiveInternal);
-    };
-
-    CStoredExtKey *ChainStealth()
-    {
-        return GetChain(nActiveStealth);
     };
 
     CStoredExtKey *ChainAccount()
@@ -828,45 +652,50 @@ public:
 
     int ClearLookAhead();
 
-    int ExpandStealthChildKey(const CEKAStealthKey *aks, const CKey &sShared, CKey &kOut) const;
-    int ExpandStealthChildPubKey(const CEKAStealthKey *aks, const CKey &sShared, CPubKey &pkOut) const;
-
     int WipeEncryption();
 
     template<typename Stream>
     void Serialize(Stream &s) const
     {
+        const uint32_t obsolete_active_stealth{0};
+        const uint32_t obsolete_stealth_pack{0};
+        const uint32_t obsolete_stealth_key_pack{0};
+
         s << sLabel;
         s << idMaster;
 
         s << nActiveExternal;
         s << nActiveInternal;
-        s << nActiveStealth;
+        s << obsolete_active_stealth;
 
         s << vExtKeyIDs;
         s << nHeightCheckedUncrypted;
         s << nFlags;
         s << nPack;
-        s << nPackStealth;
-        s << nPackStealthKeys;
+        s << obsolete_stealth_pack;
+        s << obsolete_stealth_key_pack;
         s << mapValue;
     };
     template <typename Stream>
     void Unserialize(Stream &s)
     {
+        uint32_t obsolete_active_stealth;
+        uint32_t obsolete_stealth_pack;
+        uint32_t obsolete_stealth_key_pack;
+
         s >> sLabel;
         s >> idMaster;
 
         s >> nActiveExternal;
         s >> nActiveInternal;
-        s >> nActiveStealth;
+        s >> obsolete_active_stealth;
 
         s >> vExtKeyIDs;
         s >> nHeightCheckedUncrypted;
         s >> nFlags;
         s >> nPack;
-        s >> nPackStealth;
-        s >> nPackStealthKeys;
+        s >> obsolete_stealth_pack;
+        s >> obsolete_stealth_key_pack;
         s >> mapValue;
     };
 
@@ -874,22 +703,11 @@ public:
     AccKeyMap mapKeys;
     AccKeyMap mapLookAhead;
 
-    AccKeySCMap mapStealthChildKeys; // keys derived from stealth addresses
-
-    AccStealthKeyMap mapStealthKeys;
-    std::set<const CEKAStealthKey*> setLookAheadStealth;
-    std::set<const CEKAStealthKey*> setLookAheadStealthV2;
-
     std::string sLabel; // account name
     CKeyID idMaster;
 
     uint32_t nActiveExternal;
     uint32_t nActiveInternal;
-    uint32_t nActiveStealth;
-
-    // Note: Stealth addresses consist of 2 secret keys, one of which (scan secret) must remain unencrypted while wallet locked
-    // store a separate child key used only to derive secret keys
-    // Stealth addresses must only ever be generated as hardened keys
 
     mutable RecursiveMutex cs_account;
 
@@ -901,8 +719,6 @@ public:
 
     uint32_t nFlags;
     uint32_t nPack;
-    uint32_t nPackStealth;
-    uint32_t nPackStealthKeys;
     mapEKValue_t mapValue;
 };
 

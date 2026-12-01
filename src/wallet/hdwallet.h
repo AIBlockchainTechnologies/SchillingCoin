@@ -19,13 +19,11 @@
 
 using namespace wallet;
 
-static const size_t DEFAULT_STEALTH_LOOKAHEAD_SIZE = 5;
-
 //! -fallbackfee default
 static const CAmount DEFAULT_FALLBACK_FEE_PART = 20000;
 
-typedef std::map<CKeyID, CStealthKeyMetadata> StealthKeyMetaMap;
 typedef std::map<CKeyID, CExtKeyAccount*> ExtKeyAccountMap;
+
 typedef std::map<CKeyID, CStoredExtKey*> ExtKeyMap;
 
 typedef std::unordered_map<uint256, CWalletTx, SaltedUint256Hasher> MapWallet_t;
@@ -106,9 +104,8 @@ public:
     bool Unlock(const SecureString &strWalletPassphrase) override;
     size_t CountKeys() const;
 
-
     isminetype HaveAddress(const CTxDestination &dest);
-    isminetype HaveKey(const CKeyID &address, const CEKAKey *&pak, const CEKASCKey *&pasc, CExtKeyAccount *&pa, CEKLKey *pextkey_info = nullptr) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    isminetype HaveKey(const CKeyID &address, const CEKAKey *&pak, CExtKeyAccount *&pa, CEKLKey *pextkey_info = nullptr) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     isminetype IsMine(const CKeyID &address) const override;
     bool HaveKey(const CKeyID &address) const override;
 
@@ -118,17 +115,10 @@ public:
     bool HaveTransaction(const uint256 &txhash) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     bool GetTransaction(const uint256 &txhash, CTransactionRef &tx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
-    int GetKey(const CKeyID &address, CKey &keyOut, CExtKeyAccount *&pa, CEKAKey &ak, CKeyID &idStealth) const;
+    int GetKey(const CKeyID &address, CKey &keyOut, CExtKeyAccount *&pa, CEKAKey &ak) const;
     bool GetKey(const CKeyID &address, CKey &keyOut) const override;
     bool GetPubKey(const CKeyID &address, CPubKey &pkOut) const override;
     bool GetKeyFromPool(CPubKey &key) override;
-
-    isminetype HaveStealthAddress(const CStealthAddress &sxAddr) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    isminetype IsMine(const CStealthAddress &sxAddr, const CExtKeyAccount *&pa, const CEKAStealthKey *&pask) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    bool GetStealthAddressScanKey(CStealthAddress &sxAddr) const;  // Sets scan_secret in sxAddr
-    bool GetStealthAddressSpendKey(const CStealthAddress &sxAddr, CKey &key) const;
-
-    bool ImportStealthAddress(const CStealthAddress &sxAddr, const CKey &skSpend);
 
     DBErrors LoadWallet() override;
     void Downgrade();
@@ -139,7 +129,6 @@ public:
     bool SetAddressBook(const CTxDestination &address, const std::string &strName, const std::optional<AddressPurpose>& purpose, bool fBech32=false) override;
     bool DelAddressBookWithDB(WalletBatch& batch, const CTxDestination& address) override;
 
-
     int64_t GetOldestActiveAccountTime() const;
     int64_t CountActiveAccountKeys() const;
 
@@ -148,13 +137,12 @@ public:
 
     using CWallet::IsMine;
     isminetype IsMine(const CScript &scriptPubKey, CKeyID &keyID,
-        const CEKAKey *&pak, const CEKASCKey *&pasc, CExtKeyAccount *&pa, bool &isInvalid, SigVersion = SigVersion::BASE, CEKLKey *pextkey_info = nullptr) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+        const CEKAKey *&pak, CExtKeyAccount *&pa, bool &isInvalid, SigVersion = SigVersion::BASE, CEKLKey *pextkey_info = nullptr) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     isminetype IsMineP2SH(const CScript& script) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     isminetype IsMine(const CTxOutBase *txout) const override EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     bool IsMine(const CTransaction& tx) const override EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     bool IsFromMe(const CTransaction& tx) const override;
-
 
     /**
      * Returns amount of debit if the input matches the
@@ -187,7 +175,6 @@ public:
     CAmount GetAvailableAnonBalance(const CCoinControl* coinControl = nullptr) const;
     CAmount GetAvailableBlindBalance(const CCoinControl* coinControl = nullptr) const;
 
-
     bool IsChange(const CTxOutBase *txout) const override;
 
     bool GetChangePath(const CScript &script_pubkey, std::vector<uint32_t> &change_path) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
@@ -218,7 +205,6 @@ public:
     int AddBlindedInputs(CWalletTx &wtx, CTransactionRecord &rtx,
         std::vector<CTempRecipient> &vecSend, bool sign, CAmount &nFeeRet, const CCoinControl *coinControl, std::string &sError);
 
-
     int PlaceRealOutputs(std::vector<std::vector<int64_t> > &vMI, size_t &nSecretColumn, size_t nRingSize, std::set<int64_t> &setHave,
         const std::vector<std::pair<MapRecords_t::const_iterator,unsigned int> > &vCoins, std::vector<uint8_t> &vInputBlinds, const CCoinControl *coinControl, std::string &sError);
     int PickHidingOutputs(std::vector<std::vector<int64_t> > &vMI, size_t nSecretColumn, size_t nRingSize, std::set<int64_t> &setHave, const CCoinControl *coinControl, std::string &sError);
@@ -229,7 +215,6 @@ public:
         bool sign, size_t nRingSize, size_t nInputsPerSig, CAmount &nFeeRet, const CCoinControl *coinControl, std::string &sError);
     int AddAnonInputs(CWalletTx &wtx, CTransactionRecord &rtx,
         std::vector<CTempRecipient> &vecSend, bool sign, size_t nRingSize, size_t nInputsPerSig, CAmount &nFeeRet, const CCoinControl *coinControl, std::string &sError);
-
 
     void ClearCachedBalances() override;
     bool LoadToWallet(const uint256& hash, const UpdateWalletTxFn& fill_wtx) override EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
@@ -305,15 +290,9 @@ public:
     int PrepareLookahead();
 
     int ExtKeyAppendToPack(CHDWalletDB *pwdb, CExtKeyAccount *sea, const CKeyID &idKey, const CEKAKey &ak, bool &fUpdateAcc) const;
-    int ExtKeyAppendToPack(CHDWalletDB *pwdb, CExtKeyAccount *sea, const CKeyID &idKey, const CEKASCKey &asck, bool &fUpdateAcc) const;
 
     int ExtKeySaveKey(CHDWalletDB *pwdb, CExtKeyAccount *sea, const CKeyID &keyId, const CEKAKey &ak) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     int ExtKeySaveKey(CExtKeyAccount *sea, const CKeyID &keyId, const CEKAKey &ak) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-
-    int ExtKeySaveKey(CHDWalletDB *pwdb, CExtKeyAccount *sea, const CKeyID &keyId, const CEKASCKey &asck) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    int ExtKeySaveKey(CExtKeyAccount *sea, const CKeyID &keyId, const CEKASCKey &asck) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-
-    int ExtKeyUpdateStealthAddress(CHDWalletDB *pwdb, CExtKeyAccount *sea, CKeyID &sxId, std::string &sLabel) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     /**
      * Create an index db record for idKey
@@ -324,14 +303,6 @@ public:
 
     int NewKeyFromAccount(CHDWalletDB *pwdb, const CKeyID &idAccount, CPubKey &pkOut, bool fInternal, bool fHardened, bool f256bit=false, bool fBech32=false, const char *plabel=nullptr, OutputType output_type=OutputType::LEGACY) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     int NewKeyFromAccount(CPubKey &pkOut, bool fInternal=false, bool fHardened=false, bool f256bit=false, bool fBech32=false, const char *plabel=nullptr, OutputType output_type=OutputType::LEGACY); // wrapper - use default account
-
-    int NewStealthKeyFromAccount(CHDWalletDB *pwdb, const CKeyID &idAccount, const std::string &sLabel, CEKAStealthKey &akStealthOut, uint32_t nPrefixBits, const char *pPrefix, bool fBech32=false, uint32_t *pscankey_num=nullptr, bool add_to_lookahead=true) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    int NewStealthKeyFromAccount(const std::string &sLabel, CEKAStealthKey &akStealthOut, uint32_t nPrefixBits, const char *pPrefix, bool fBech32=false); // wrapper - use default account
-
-    int InitAccountStealthV2Chains(CHDWalletDB *pwdb, CExtKeyAccount *sea) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    int SaveStealthAddress(CHDWalletDB *pwdb, CExtKeyAccount *sea, const CEKAStealthKey &akStealth, bool fBech32) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    int NewStealthKeyV2FromAccount(CHDWalletDB *pwdb, const CKeyID &idAccount, const std::string &sLabel, CEKAStealthKey &akStealthOut, uint32_t nPrefixBits, const char *pPrefix, bool fBech32=false, uint32_t *pscankey_num=nullptr, uint32_t *pspendkey_num=nullptr, bool add_to_lookahead=true) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    int NewStealthKeyV2FromAccount(const std::string &sLabel, CEKAStealthKey &akStealthOut, uint32_t nPrefixBits, const char *pPrefix, bool fBech32=false); // wrapper - use default account
 
     int NewExtKeyFromAccount(CHDWalletDB *pwdb, const CKeyID &idAccount, std::string &sLabel, CStoredExtKey *sekOut, const char *plabel=nullptr, const uint32_t *childNo=nullptr, bool fHardened=false, bool fBech32=false) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     int NewExtKeyFromAccount(std::string &sLabel, CStoredExtKey *sekOut, const char *plabel=nullptr, const uint32_t *childNo=nullptr, bool fHardened=false, bool fBech32=false); // wrapper - use default account
@@ -379,26 +350,9 @@ public:
     bool DummySignInput(CTxIn &tx_in, const CTxOutBaseRef &txout) const;
     bool DummySignTx(CMutableTransaction &txNew, const std::vector<CTxOutBaseRef> &txouts) const;
 
-    int LoadStealthAddresses();
     int LoadMasterKeys();
-    bool IndexStealthKey(CHDWalletDB *pwdb, uint160 &hash, const CStealthAddressIndexed &sxi, uint32_t &id) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    bool GetStealthKeyIndex(CHDWalletDB *pwdb, const CStealthAddressIndexed &sxi, uint32_t &id) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    bool GetStealthKeyIndex(const CStealthAddressIndexed &sxi, uint32_t &id);
-    bool UpdateStealthAddressIndex(const CKeyID &idK, const CStealthAddressIndexed &sxi, uint32_t &id); // Get stealth index or create new index if none found
-    bool GetStealthByIndex(uint32_t sxId, CStealthAddress &sx) const;
-    bool GetStealthLinked(CHDWalletDB *pwdb, const CKeyID &idK, CStealthAddress &sx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    bool GetStealthLinked(const CKeyID &idK, CStealthAddress &sx) const;
-    bool GetStealthSecret(const CStealthAddress &sx, CKey &key_out) const;
-    bool ProcessLockedStealthOutputs() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     bool ProcessLockedBlindedOutputs() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     bool CountRecords(const std::string sPrefix, int64_t &rv);
-
-    void ProcessStealthLookahead(CExtKeyAccount *ea, const CEKAStealthKey &aks, bool v2) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    bool ProcessStealthOutput(const CTxDestination &address,
-        std::vector<uint8_t> &vchEphemPK, uint32_t prefix, bool fHavePrefix, CKey &sShared, bool fNeedShared=false);
-
-    int CheckForStealthAndNarration(const CTxOutBase *pb, const CTxOutData *pdata, std::string &sNarr);
-    void FindStealthTransactions(const CTransaction &tx, mapValue_t &mapNarr);
 
     bool ScanForOwnedOutputs(const CTransaction &tx, size_t &nCT, size_t &nRingCT, mapValue_t &mapNarr) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
@@ -463,7 +417,6 @@ public:
     void SetSpentKeyState(const uint256& hash, unsigned int n, bool used) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     void SetSpentKeyState(WalletBatch& batch, const uint256& hash, unsigned int n, bool used, std::set<CTxDestination>& tx_destinations) override EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
-
     std::set<uint256> GetConflicts(const uint256 &txid) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     /** Return whether transaction can be abandoned */
@@ -509,7 +462,6 @@ public:
     size_t CountTxSpends() EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) { return mapTxSpends.size(); };
 
     int64_t nLastCoinStakeSearchTime = 0;
-    uint32_t nStealth, nFoundStealth; // for reporting, zero before use
     int64_t nReserveBalance = 0;
     size_t nStakeThread = 9999999; // unset
 
@@ -528,8 +480,6 @@ public:
         NOT_STAKING_DISABLED = -5,
     };
     std::atomic<eStakingState> m_is_staking {NOT_STAKING};
-
-    std::set<CStealthAddress> stealthAddresses;
 
     CStoredExtKey *pEKMaster = nullptr;
     CKeyID idDefaultAccount;
@@ -576,8 +526,6 @@ public:
     uint32_t m_smsg_difficulty_target = 0; // 0 = auto
     bool m_is_only_instance{true}; // Set to false if spends can happen in a different wallet
 
-    size_t m_rescan_stealth_v1_lookahead = DEFAULT_STEALTH_LOOKAHEAD_SIZE;
-    size_t m_rescan_stealth_v2_lookahead = DEFAULT_STEALTH_LOOKAHEAD_SIZE;
     size_t m_default_lookahead = DEFAULT_LOOKAHEAD_SIZE;
 
     bool m_smsg_enabled{true};
@@ -603,7 +551,6 @@ private:
         return errorN(rv, s, func, ("%s " + fmt).c_str(), GetDisplayName(), parameters...);
     }
 };
-
 
 class LoopExtKeyCallback
 {
@@ -634,6 +581,5 @@ void RestartStakingThreads(WalletContext &wallet_context, ChainstateManager &cha
 bool IsParticlWallet(const WalletStorage *win);
 CHDWallet *GetParticlWallet(WalletStorage *win);
 const CHDWallet *GetParticlWallet(const WalletStorage *win);
-
 
 #endif // SCHILLINGCOIN_WALLET_HDWALLET_H

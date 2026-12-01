@@ -1,4 +1,5 @@
 // Copyright (c) 2017-2025 The Particl Core developers
+// Copyright (c) 2026 The SchillingCoin developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -301,12 +302,6 @@ static int AccountInfo(CHDWallet *pwallet, CExtKeyAccount *pa, int nShowKeys, bo
         obj.pushKV("epkey", eKey58.ToString());
     }
 
-    if (nShowKeys > 2) { // dumpwallet
-        obj.pushKV("stealth_address_pack", (int)pa->nPackStealth);
-        obj.pushKV("stealth_keys_received_pack", (int)pa->nPackStealthKeys);
-    }
-
-
     if (fAllChains) {
         UniValue arChains(UniValue::VARR);
         for (size_t i = 1; i < pa->vExtKeys.size(); ++i) { // vExtKeys[0] stores the account key
@@ -320,9 +315,6 @@ static int AccountInfo(CHDWallet *pwallet, CExtKeyAccount *pa, int nShowKeys, bo
             if (pa->nActiveInternal == i) {
                 objC.pushKV("function", "active_internal");
             }
-            if (pa->nActiveStealth == i) {
-                objC.pushKV("function", "active_stealth");
-            }
 
             objC.pushKV("id", sek->GetIDString58());
             objC.pushKV("chain", eKey58.ToString());
@@ -334,13 +326,10 @@ static int AccountInfo(CHDWallet *pwallet, CExtKeyAccount *pa, int nShowKeys, bo
             if (it != sek->mapValue.end() && it->second.size() > 0) {
                 std::string sUseType;
                 switch (it->second[0]) {
-                    case EKT_EXTERNAL:      sUseType = "external";      break;
-                    case EKT_INTERNAL:      sUseType = "internal";      break;
-                    case EKT_STEALTH:       sUseType = "stealth";       break;
-                    case EKT_CONFIDENTIAL:  sUseType = "confidential";  break;
-                    case EKT_STEALTH_SCAN:  sUseType = "stealth_scan";  break;
-                    case EKT_STEALTH_SPEND: sUseType = "stealth_spend"; break;
-                    default:                sUseType = "unknown";       break;
+                    case EKT_EXTERNAL:     sUseType = "external";     break;
+                    case EKT_INTERNAL:     sUseType = "internal";     break;
+                    case EKT_CONFIDENTIAL: sUseType = "confidential"; break;
+                    default:               sUseType = "unknown";      break;
                 }
                 objC.pushKV("use_type", sUseType);
             }
@@ -395,12 +384,6 @@ static int AccountInfo(CHDWallet *pwallet, CExtKeyAccount *pa, int nShowKeys, bo
             }
             obj.pushKV("num_derives_internal", strprintf("%u", sekI->nGenerated));
             obj.pushKV("num_derives_internal_h", strprintf("%u", sekI->nHGenerated));
-        }
-
-        if (pa->nActiveStealth < pa->vExtKeys.size()) {
-            CStoredExtKey *sekS = pa->vExtKeys[pa->nActiveStealth];
-            obj.pushKV("num_derives_stealth", strprintf("%u", sekS->nGenerated));
-            obj.pushKV("num_derives_stealth_h", strprintf("%u", sekS->nHGenerated));
         }
     }
 
@@ -1686,8 +1669,6 @@ static UniValue extkeyimportinternal(const JSONRPCRequest &request, bool fGenesi
             {
                 {"createextkeys", UniValueType(UniValue::VNUM)},
                 {"lookaheadsize", UniValueType(UniValue::VNUM)},
-                {"stealthv1lookaheadsize", UniValueType(UniValue::VNUM)},
-                {"stealthv2lookaheadsize", UniValueType(UniValue::VNUM)},
                 {"replaceaccount", UniValueType(UniValue::VBOOL)},
                 {"master_path", UniValueType(UniValue::VSTR)},
                 {"legacy_french_bom", UniValueType(UniValue::VBOOL)},
@@ -1707,20 +1688,6 @@ static UniValue extkeyimportinternal(const JSONRPCRequest &request, bool fGenesi
             }
             pwallet->m_default_lookahead = override_lookaheadsize;
             pwallet->PrepareLookahead();
-        }
-        if (options.exists("stealthv1lookaheadsize")) {
-            int override_stealthv1lookaheadsize = options["stealthv1lookaheadsize"].getInt<int>();
-            if (override_stealthv1lookaheadsize < 0) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "stealthv1lookaheadsize must be positive.");
-            }
-            pwallet->m_rescan_stealth_v1_lookahead = override_stealthv1lookaheadsize;
-        }
-        if (options.exists("stealthv2lookaheadsize")) {
-            int override_stealthv2lookaheadsize = options["stealthv2lookaheadsize"].getInt<int>();
-            if (override_stealthv2lookaheadsize < 0) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "stealthv2lookaheadsize must be positive.");
-            }
-            pwallet->m_rescan_stealth_v2_lookahead = override_stealthv2lookaheadsize;
         }
         if (options.exists("legacy_french_bom")) {
             legacy_french_bom = options["legacy_french_bom"].get_bool();
@@ -1868,9 +1835,6 @@ static UniValue extkeyimportinternal(const JSONRPCRequest &request, bool fGenesi
     // Reset to defaults
     {
         LOCK(pwallet->cs_wallet);
-        pwallet->m_rescan_stealth_v1_lookahead = gArgs.GetIntArg("-stealthv1lookaheadsize", DEFAULT_STEALTH_LOOKAHEAD_SIZE);
-        pwallet->m_rescan_stealth_v2_lookahead = gArgs.GetIntArg("-stealthv2lookaheadsize", DEFAULT_STEALTH_LOOKAHEAD_SIZE);
-
         pwallet->m_default_lookahead = gArgs.GetIntArg("-defaultlookaheadsize", DEFAULT_LOOKAHEAD_SIZE);
         pwallet->PrepareLookahead();
     }
@@ -1923,8 +1887,6 @@ static RPCHelpMan extkeyimportmaster()
                         {
                             {"createextkeys", RPCArg::Type::NUM, RPCArg::Default{0}, "Run getnewextaddress \"createextkeys\" times before rescanning the wallet."},
                             {"lookaheadsize", RPCArg::Type::NUM, RPCArg::Default{(int)DEFAULT_LOOKAHEAD_SIZE}, "Override the defaultlookaheadsize parameter."},
-                            {"stealthv1lookaheadsize", RPCArg::Type::NUM, RPCArg::Default{(int)DEFAULT_STEALTH_LOOKAHEAD_SIZE}, "Override the stealthv1lookaheadsize parameter."},
-                            {"stealthv2lookaheadsize", RPCArg::Type::NUM, RPCArg::Default{(int)DEFAULT_STEALTH_LOOKAHEAD_SIZE}, "Override the stealthv2lookaheadsize parameter."},
                             {"replaceaccount", RPCArg::Type::BOOL, RPCArg::Default{false}, "Prevent importing to a wallet with an existing account if false."},
                             {"master_path", RPCArg::Type::STR, RPCArg::Default{"default"}, "Override the keypath used to derive the master key (key before account)."},
                             {"legacy_french_bom", RPCArg::Type::BOOL, RPCArg::Default{false}, "Restore a French mnemonic generated by a release which included a byte order mark in the word \"abaisser\"."},
@@ -1970,8 +1932,6 @@ static RPCHelpMan extkeygenesisimport()
                         {
                             {"createextkeys", RPCArg::Type::NUM, RPCArg::Default{0}, "Run getnewextaddress \"createextkeys\" times before rescanning the wallet."},
                             {"lookaheadsize", RPCArg::Type::NUM, RPCArg::Default{(int)DEFAULT_LOOKAHEAD_SIZE}, "Override the defaultlookaheadsize parameter."},
-                            {"stealthv1lookaheadsize", RPCArg::Type::NUM, RPCArg::Default{(int)DEFAULT_STEALTH_LOOKAHEAD_SIZE}, "Override the stealthv1lookaheadsize parameter."},
-                            {"stealthv2lookaheadsize", RPCArg::Type::NUM, RPCArg::Default{(int)DEFAULT_STEALTH_LOOKAHEAD_SIZE}, "Override the stealthv2lookaheadsize parameter."},
                             {"replaceaccount", RPCArg::Type::BOOL, RPCArg::Default{false}, "Prevent importing to a wallet with an existing account if false."},
                             {"master_path", RPCArg::Type::STR, RPCArg::Default{"default"}, "Override the keypath used to derive the master key (key before account)."},
                             {"legacy_french_bom", RPCArg::Type::BOOL, RPCArg::Default{false}, "Restore a French mnemonic generated by a release which included a byte order mark in the word \"abaisser\"."},
@@ -2108,518 +2068,6 @@ static RPCHelpMan getnewextaddress()
     };
 }
 
-static RPCHelpMan getnewstealthaddress()
-{
-        return RPCHelpMan{"getnewstealthaddress",
-                "\nReturns a new Particl stealth address for receiving payments." +
-                HELP_REQUIRING_PASSPHRASE,
-                {
-                    {"label", RPCArg::Type::STR, RPCArg::Default{""}, "If specified the key is added to the address book."},
-                    {"num_prefix_bits", RPCArg::Type::NUM, RPCArg::Default{0}, ""},
-                    {"prefix_num", RPCArg::Type::STR, RPCArg::Default{""}, "If prefix_num is not specified the prefix will be selected deterministically.\n"
-            "           prefix_num can be specified in base2, 10 or 16, for base 2 prefix_num must begin with 0b, 0x for base16.\n"
-            "           A 32bit integer will be created from prefix_num and the least significant num_prefix_bits will become the prefix.\n"
-            "           A stealth address created without a prefix will scan all incoming stealth transactions, irrespective of transaction prefixes.\n"
-            "           Stealth addresses with prefixes will scan only incoming stealth transactions with a matching prefix.", RPCArgOptions{.skip_type_check = true}},
-                    {"bech32", RPCArg::Type::BOOL, RPCArg::Default{false}, "Use Bech32 encoding."},
-                    {"makeV2", RPCArg::Type::BOOL, RPCArg::Default{false}, "Generate an address from the same scheme used for hardware wallets."},
-                },
-                RPCResult{
-                    RPCResult::Type::STR, "address", "The new stealth address"
-                },
-                RPCExamples{
-            HelpExampleCli("getnewstealthaddress", "\"lblTestSxAddrPrefix\" 3 \"0b101\"") +
-            HelpExampleRpc("getnewstealthaddress", "\"lblTestSxAddrPrefix\", 3, \"0b101\"")
-                },
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
-{
-    std::shared_ptr<CWallet> const wallet = GetWalletForJSONRPCRequest(request);
-    if (!wallet) return UniValue::VNULL;
-    CHDWallet *const pwallet = GetParticlWallet(wallet.get());
-
-    EnsureWalletIsUnlocked(pwallet);
-
-    std::string sLabel;
-    if (request.params.size() > 0) {
-        sLabel = request.params[0].get_str();
-    }
-
-    uint32_t num_prefix_bits = request.params.size() > 1 ? (uint32_t)request.params[1].getInt<int>() : 0;
-    if (num_prefix_bits > 32) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "num_prefix_bits must be <= 32.");
-    }
-
-    std::string sPrefix_num;
-    if (request.params.size() > 2) {
-        sPrefix_num = request.params[2].get_str();
-    }
-
-    bool fBech32 = request.params.size() > 3 ? request.params[3].get_bool() : false;
-    bool fMakeV2 = request.params.size() > 4 ? request.params[4].get_bool() : false;
-
-    if (fMakeV2 && !fBech32) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "bech32 must be true when using makeV2.");
-    }
-
-    CEKAStealthKey akStealth;
-    std::string sError;
-    if (fMakeV2) {
-        if (0 != pwallet->NewStealthKeyV2FromAccount(sLabel, akStealth, num_prefix_bits, sPrefix_num.empty() ? nullptr : sPrefix_num.c_str(), fBech32)) {
-            throw JSONRPCError(RPC_WALLET_ERROR, "NewStealthKeyV2FromAccount failed.");
-        }
-    } else {
-        if (0 != pwallet->NewStealthKeyFromAccount(sLabel, akStealth, num_prefix_bits, sPrefix_num.empty() ? nullptr : sPrefix_num.c_str(), fBech32)) {
-            throw JSONRPCError(RPC_WALLET_ERROR, "NewStealthKeyFromAccount failed.");
-        }
-    }
-
-    CStealthAddress sxAddr;
-    akStealth.SetSxAddr(sxAddr);
-
-    return sxAddr.ToString(fBech32);
-},
-    };
-}
-
-static RPCHelpMan importstealthaddress()
-{
-    return RPCHelpMan{"importstealthaddress",
-                "\nImport a stealth addresses." +
-                HELP_REQUIRING_PASSPHRASE,
-                {
-                    {"scan_secret", RPCArg::Type::STR, RPCArg::Optional::NO, "The hex or WIF encoded scan secret."},
-                    {"spend_secret", RPCArg::Type::STR, RPCArg::Optional::NO, "The hex or WIF encoded spend secret or hex public key."},
-                    {"label", RPCArg::Type::STR, RPCArg::Default{""}, "If specified the key is added to the address book."},
-                    {"num_prefix_bits", RPCArg::Type::NUM, RPCArg::Default{0}, ""},
-                    {"prefix_num", RPCArg::Type::STR, RPCArg::Default{""}, "If prefix_num is not specified the prefix will be selected deterministically.\n"
-            "           prefix_num can be specified in base2, 10 or 16, for base 2 prefix_num must begin with 0b, 0x for base16.\n"
-            "           A 32bit integer will be created from prefix_num and the least significant num_prefix_bits will become the prefix.\n"
-            "           A stealth address created without a prefix will scan all incoming stealth transactions, irrespective of transaction prefixes.\n"
-            "           Stealth addresses with prefixes will scan only incoming stealth transactions with a matching prefix.", RPCArgOptions{.skip_type_check = true}},
-                    {"bech32", RPCArg::Type::BOOL, RPCArg::Default{false}, "Use Bech32 encoding."},
-                },
-                RPCResult{
-                    RPCResult::Type::OBJ, "", "", {
-                        {RPCResult::Type::STR, "result", "Result."},
-                        {RPCResult::Type::STR, "stealth_address", /*optional=*/true, "The imported stealth address"},
-                        {RPCResult::Type::BOOL, "watchonly", /*optional=*/true, "True if the address was imported without the spend secret."},
-                }},
-                RPCExamples{
-            HelpExampleCli("importstealthaddress", "scan_secret spend_secret \"label\" 3 \"0b101\"") +
-            HelpExampleRpc("importstealthaddress", "scan_secret, spend_secret, \"label\", 3, \"0b101\"")
-                },
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
-{
-    std::shared_ptr<CWallet> const wallet = GetWalletForJSONRPCRequest(request);
-    if (!wallet) return UniValue::VNULL;
-    CHDWallet *const pwallet = GetParticlWallet(wallet.get());
-
-    if (pwallet->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
-        throw JSONRPCError(RPC_WALLET_ERROR, "Error: Private keys are disabled for this wallet");
-    }
-
-    EnsureWalletIsUnlocked(pwallet);
-
-    std::string sScanSecret  = request.params[0].get_str();
-    std::string sLabel, sSpendSecret;
-
-    if (request.params.size() > 1) {
-        sSpendSecret = request.params[1].get_str();
-    }
-    if (request.params.size() > 2) {
-        sLabel = request.params[2].get_str();
-    }
-
-    uint32_t num_prefix_bits = request.params.size() > 3 ? (uint32_t)request.params[3].getInt<int>() : 0;
-    if (num_prefix_bits > 32) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "num_prefix_bits must be <= 32.");
-    }
-
-    uint32_t nPrefix = 0;
-    std::string sPrefix_num;
-    if (request.params.size() > 4) {
-        sPrefix_num = request.params[4].get_str();
-        if (!ExtractStealthPrefix(sPrefix_num.c_str(), nPrefix)) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "Could not convert prefix to number.");
-        }
-    }
-
-    bool fBech32 = request.params.size() > 5 ? request.params[5].get_bool() : false;
-
-    std::vector<uint8_t> vchScanSecret, vchSpendSecret;
-    CBitcoinSecret wifScanSecret, wifSpendSecret;
-    CKey skScan, skSpend;
-    CPubKey pkSpend;
-    if (IsHex(sScanSecret)) {
-        vchScanSecret = ParseHex(sScanSecret);
-    } else
-    if (wifScanSecret.SetString(sScanSecret)) {
-        skScan = wifScanSecret.GetKey();
-    } else {
-        if (!DecodeBase58(sScanSecret, vchScanSecret, MAX_STEALTH_RAW_SIZE)) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "Could not decode scan secret as WIF, hex or base58.");
-        }
-    }
-    if (vchScanSecret.size() > 0) {
-        if (vchScanSecret.size() != 32) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "Scan secret is not 32 bytes.");
-        }
-        skScan.Set(&vchScanSecret[0], true);
-    }
-
-    if (IsHex(sSpendSecret)) {
-        vchSpendSecret = ParseHex(sSpendSecret);
-    } else
-    if (wifSpendSecret.SetString(sSpendSecret)) {
-        skSpend = wifSpendSecret.GetKey();
-    } else {
-        if (!DecodeBase58(sSpendSecret, vchSpendSecret, MAX_STEALTH_RAW_SIZE)) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "Could not decode spend secret as hex or base58.");
-        }
-    }
-    if (vchSpendSecret.size() > 0) {
-        if (vchSpendSecret.size() == 32) {
-            skSpend.Set(&vchSpendSecret[0], true);
-        } else
-        if (vchSpendSecret.size() == 33) {
-            // watchonly
-            pkSpend = CPubKey(vchSpendSecret.begin(), vchSpendSecret.end());
-        } else {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "Spend secret is not 32 or 33 bytes.");
-        }
-    }
-
-    if (!pkSpend.IsValid() && !skSpend.IsValid()) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "Must provide the spend key or pubkey.");
-    }
-
-    if (skSpend == skScan) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "Spend secret must be different to scan secret.");
-    }
-
-    CStealthAddress sxAddr;
-    sxAddr.label = sLabel;
-    sxAddr.scan_secret = skScan;
-    if (skSpend.IsValid()) {
-        pkSpend = skSpend.GetPubKey();
-        sxAddr.spend_secret_id = pkSpend.GetID();
-    } else {
-        sxAddr.spend_secret_id = pkSpend.GetID();
-    }
-
-    sxAddr.prefix.number_bits = num_prefix_bits;
-    if (sxAddr.prefix.number_bits > 0) {
-        if (sPrefix_num.empty()) {
-            // if pPrefix is null, set nPrefix from the hash of kSpend
-            uint8_t tmp32[32];
-            CSHA256().Write(UCharCast(skSpend.begin()), 32).Finalize(tmp32);
-            memcpy(&nPrefix, tmp32, 4);
-            nPrefix = le32toh_internal(nPrefix);
-        }
-
-        uint32_t nMask = SetStealthMask(num_prefix_bits);
-        nPrefix = nPrefix & nMask;
-        sxAddr.prefix.bitfield = nPrefix;
-    }
-
-    if (0 != SecretToPublicKey(sxAddr.scan_secret, sxAddr.scan_pubkey)) {
-        throw JSONRPCError(RPC_INTERNAL_ERROR, "Could not get scan public key.");
-    }
-    if (skSpend.IsValid() && 0 != SecretToPublicKey(skSpend, sxAddr.spend_pubkey)) {
-        throw JSONRPCError(RPC_INTERNAL_ERROR, "Could not get spend public key.");
-    } else {
-        SetPublicKey(pkSpend, sxAddr.spend_pubkey);
-    }
-
-    UniValue result(UniValue::VOBJ);
-    bool fFound = false;
-    // Find if address already exists, can update
-    for (auto it = pwallet->stealthAddresses.begin(); it != pwallet->stealthAddresses.end(); ++it) {
-        CStealthAddress &sxAddrIt = const_cast<CStealthAddress&>(*it);
-        if (sxAddrIt.scan_pubkey == sxAddr.scan_pubkey &&
-            sxAddrIt.spend_pubkey == sxAddr.spend_pubkey) {
-            CKeyID sid = sxAddrIt.GetSpendKeyID();
-
-            if (!pwallet->HaveKey(sid) && skSpend.IsValid()) {
-                LOCK(pwallet->cs_wallet);
-                CPubKey pk = skSpend.GetPubKey();
-                auto spk_man = pwallet->GetLegacyScriptPubKeyMan();
-                if (spk_man) {
-                    LOCK(spk_man->cs_KeyStore);
-                    if (!spk_man->AddKeyPubKey(skSpend, pk)) {
-                        throw JSONRPCError(RPC_WALLET_ERROR, "Import failed - AddKeyPubKey failed.");
-                    }
-                } else {
-                    throw JSONRPCError(RPC_WALLET_ERROR, "Import failed - GetLegacyScriptPubKeyMan failed.");
-                }
-                fFound = true; // update stealth address with secret
-                break;
-            }
-
-            throw JSONRPCError(RPC_WALLET_ERROR, "Import failed - stealth address exists.");
-        }
-    }
-
-    if (!fFound) {
-        LOCK(pwallet->cs_wallet);
-        if (pwallet->HaveStealthAddress(sxAddr)) { // check for extkeys, no update possible
-            throw JSONRPCError(RPC_WALLET_ERROR, "Import failed - stealth address exists.");
-        }
-    }
-
-    pwallet->SetAddressBook(sxAddr, sLabel, AddressPurpose::RECEIVE, fBech32);
-
-    if (fFound) {
-        result.pushKV("result", "Success, updated " + sxAddr.Encoded(fBech32));
-    } else {
-        if (!pwallet->ImportStealthAddress(sxAddr, skSpend)) {
-            throw JSONRPCError(RPC_WALLET_ERROR, "Could not save to wallet.");
-        }
-        result.pushKV("result", "Success");
-        result.pushKV("stealth_address", sxAddr.Encoded(fBech32));
-
-        if (!skSpend.IsValid()) {
-            result.pushKV("watchonly", true);
-        }
-    }
-
-    return result;
-},
-    };
-}
-
-int ListLooseStealthAddresses(UniValue &arr, const CHDWallet *pwallet, bool fShowSecrets, bool fAddressBookInfo, bool show_pubkeys=false, bool bech32=false) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet)
-{
-    for (auto it = pwallet->stealthAddresses.begin(); it != pwallet->stealthAddresses.end(); ++it) {
-        UniValue obj(UniValue::VOBJ);
-        obj.pushKV("Label", it->label);
-        obj.pushKV("Address", it->ToString(bech32));
-
-        if (fShowSecrets) {
-            obj.pushKV("Scan Secret", CBitcoinSecret(it->scan_secret).ToString());
-
-            CKeyID sid = it->GetSpendKeyID();
-            CKey skSpend;
-            if (pwallet->GetKey(sid, skSpend)) {
-                obj.pushKV("Spend Secret", CBitcoinSecret(skSpend).ToString());
-            }
-        }
-
-        if (show_pubkeys) {
-            obj.pushKV("scan_public_key", HexStr(it->scan_pubkey));
-            obj.pushKV("spend_public_key", HexStr(it->spend_pubkey));
-        }
-
-        if (fAddressBookInfo) {
-            std::map<CTxDestination, CAddressBookData>::const_iterator mi = pwallet->m_address_book.find(*it);
-            if (mi != pwallet->m_address_book.end()) {
-                // TODO: confirm vPath?
-
-                if (mi->second.GetLabel() != it->label) {
-                    obj.pushKV("addr_book_label", mi->second.GetLabel());
-                }
-                if (mi->second.purpose) {
-                    obj.pushKV("purpose", PurposeToString(*mi->second.purpose));
-                }
-
-                UniValue objDestData(UniValue::VOBJ);
-                for (const auto &pair : mi->second.destdata) {
-                    obj.pushKV(pair.first, pair.second);
-                }
-                if (objDestData.size() > 0) {
-                    obj.pushKV("destdata", objDestData);
-                }
-            }
-        }
-
-        arr.push_back(obj);
-    }
-
-    return 0;
-};
-
-static RPCHelpMan liststealthaddresses()
-{
-    return RPCHelpMan{"liststealthaddresses",
-                "\nList stealth addresses in this wallet.\n",
-                {
-                    {"show_secrets", RPCArg::Type::BOOL, RPCArg::Default{false}, "Display secret keys to stealth addresses.\n"
-                "                  Wallet must be unlocked if true.", RPCArgOptions{.skip_type_check = true}},
-                    {"options", RPCArg::Type::OBJ, RPCArg::Default{UniValue::VOBJ}, "JSON with options",
-                        {
-                            {"bech32", RPCArg::Type::BOOL, RPCArg::Default{false}, "Display addresses in bech32 format"},
-                            {"verbose", RPCArg::Type::BOOL, RPCArg::Default{false}, "Display extra details"},
-                        },
-                    },
-                },
-                RPCResult{
-                    RPCResult::Type::ARR, "", "",
-                    {
-                        {RPCResult::Type::OBJ, "", "", {
-                            {RPCResult::Type::STR, "Account", "Account name"},
-                            {RPCResult::Type::ARR, "Stealth Addresses", "", {
-                                {RPCResult::Type::OBJ, "", "", {
-                                    {RPCResult::Type::STR, "Label", "Stealth address label"},
-                                    {RPCResult::Type::STR, "Address", "Stealth address"},
-                                    {RPCResult::Type::STR, "Scan Secret", /*optional=*/true, "Scan secret, if show_secrets=1"},
-                                    {RPCResult::Type::STR, "Spend Secret", /*optional=*/true, "Spend secret, if show_secrets=1"},
-                                    {RPCResult::Type::STR_HEX, "scan_public_key", /*optional=*/true, "Scan public key, if show_secrets=1"},
-                                    {RPCResult::Type::STR_HEX, "spend_public_key", /*optional=*/true, "Spend public key, if show_secrets=1"},
-                                    {RPCResult::Type::NUM, "received_addresses", /*optional=*/true, "Number of keys in the wallet derived from this address"},
-                                    {RPCResult::Type::STR, "scan_path", /*optional=*/true, "Key path of scan key"},
-                                    {RPCResult::Type::STR, "spend_path", /*optional=*/true, "Key path of spend key"},
-                                }
-                            }}
-                        }}},
-                    }
-                },
-                RPCExamples{
-            HelpExampleCli("liststealthaddresses", "") +
-            HelpExampleRpc("liststealthaddresses", "")
-                },
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
-{
-    std::shared_ptr<const CWallet> wallet = GetWalletForJSONRPCRequest(request);
-    if (!wallet) return UniValue::VNULL;
-    const CHDWallet *pwallet = GetParticlWallet(wallet.get());
-
-    bool fShowSecrets = request.params.size() > 0 ? GetBool(request.params[0]) : false;
-
-    bool show_in_bech32 = false;
-    bool verbose = false;
-    if (!request.params[1].isNull()) {
-        const UniValue &options = request.params[1].get_obj();
-        RPCTypeCheckObj(options,
-            {
-                {"bech32",               UniValueType(UniValue::VBOOL)},
-                {"verbose",              UniValueType(UniValue::VBOOL)},
-            }, true, false);
-        if (options.exists("bech32")) {
-            show_in_bech32 = options["bech32"].get_bool();
-        }
-        if (options.exists("verbose")) {
-            verbose = options["verbose"].get_bool();
-        }
-    }
-
-    if (fShowSecrets) {
-        EnsureWalletIsUnlocked(pwallet);
-    }
-
-    LOCK(pwallet->cs_wallet);
-
-    UniValue result(UniValue::VARR);
-
-    for (auto mi = pwallet->mapExtAccounts.cbegin(); mi != pwallet->mapExtAccounts.cend(); ++mi) {
-        CExtKeyAccount *ea = mi->second;
-
-        if (ea->mapStealthKeys.size() < 1) {
-            continue;
-        }
-
-        UniValue rAcc(UniValue::VOBJ);
-        UniValue arrayKeys(UniValue::VARR);
-
-        rAcc.pushKV("Account", ea->sLabel);
-
-        for (auto it = ea->mapStealthKeys.cbegin(); it != ea->mapStealthKeys.cend(); ++it) {
-            const CEKAStealthKey &aks = it->second;
-
-            UniValue objA(UniValue::VOBJ);
-            objA.pushKV("Label", aks.sLabel);
-
-            CStealthAddress sxAddr;
-            aks.SetSxAddr(sxAddr);
-
-            bool is_v2_address = false;
-            if (verbose) {
-                const CExtKeyAccount *pa = nullptr;
-                const CEKAStealthKey *pask = nullptr;
-                bool mine = pwallet->IsMine(sxAddr, pa, pask);
-                if (mine && pa && pask) {
-                    CStoredExtKey *sek = pa->GetChain(pask->nScanParent);
-                    std::string sPath;
-                    if (sek) {
-                        std::vector<uint32_t> vPath;
-                        AppendChainPath(sek, vPath);
-                        vPath.push_back(pask->nScanKey);
-                        PathToString(vPath, sPath);
-                        objA.pushKV("scan_path", sPath);
-                    }
-                    sek = pa->GetChain(pask->akSpend.nParent);
-                    if (sek) {
-                        std::vector<uint32_t> vPath;
-                        AppendChainPath(sek, vPath);
-                        vPath.push_back(pask->akSpend.nKey);
-                        PathToString(vPath, sPath);
-                        objA.pushKV("spend_path", sPath);
-                    }
-
-                    mapEKValue_t::const_iterator it = sek->mapValue.find(EKVT_KEY_TYPE);
-                    if (it != sek->mapValue.end() && it->second.size() > 0 && it->second[0] == EKT_STEALTH_SPEND) {
-                        is_v2_address = true;
-                    }
-                }
-
-                int num_received = 0;
-                CKeyID idStealthKey = aks.GetID();
-                for (const auto &entry : pa->mapStealthChildKeys) {
-                    if (entry.second.idStealthKey == idStealthKey) {
-                        num_received++;
-                    }
-                }
-                objA.pushKV("received_addresses", num_received);
-            }
-            objA.pushKV("Address", sxAddr.ToString(show_in_bech32 || is_v2_address));
-
-            if (fShowSecrets) {
-                objA.pushKV("Scan Secret", CBitcoinSecret(aks.skScan).ToString());
-                objA.pushKV("scan_public_key", HexStr(aks.pkScan));
-                std::string sSpend;
-                CStoredExtKey *sekAccount = ea->ChainAccount();
-                if (sekAccount && !sekAccount->fLocked) {
-                    CKey skSpend;
-                    if (ea->GetKey(aks.akSpend, skSpend)) {
-                        sSpend = CBitcoinSecret(skSpend).ToString();
-                    } else {
-                        sSpend = "Extract failed.";
-                    }
-                } else {
-                    sSpend = "Account Locked.";
-                }
-                objA.pushKV("Spend Secret", sSpend);
-                objA.pushKV("spend_public_key", HexStr(aks.pkSpend));
-            }
-
-            arrayKeys.push_back(objA);
-        }
-
-        if (arrayKeys.size() > 0) {
-            rAcc.pushKV("Stealth Addresses", arrayKeys);
-            result.push_back(rAcc);
-        }
-    }
-
-
-    if (pwallet->stealthAddresses.size() > 0) {
-        UniValue rAcc(UniValue::VOBJ);
-        UniValue arrayKeys(UniValue::VARR);
-
-        rAcc.pushKV("Account", "Loose Keys");
-
-        ListLooseStealthAddresses(arrayKeys, pwallet, fShowSecrets, false, fShowSecrets, show_in_bech32);
-
-        if (arrayKeys.size() > 0) {
-            rAcc.pushKV("Stealth Addresses", arrayKeys);
-            result.push_back(rAcc);
-        }
-    }
-
-    return result;
-},
-    };
-}
-
 static RPCHelpMan reservebalance()
 {
     // Reserve balance from being staked for network protection
@@ -2684,7 +2132,7 @@ static RPCHelpMan deriverangekeys()
                 {
                     {"start", RPCArg::Type::NUM, RPCArg::Optional::NO, "Start from key index."},
                     {"end", RPCArg::Type::NUM, RPCArg::DefaultHint{"start+1"}, "Stop deriving after key index."},
-                    {"key/id", RPCArg::Type::STR, RPCArg::Default{""}, "Account to derive from or \"external\",\"internal\",\"stealthv1\",\"stealthv2\". Defaults to external chain of current account. Set to empty (\"\") for default."},
+                    {"key/id", RPCArg::Type::STR, RPCArg::Default{""}, "Account to derive from or \"external\",\"internal\". Defaults to external chain of current account. Set to empty (\"\") for default."},
                     {"hardened", RPCArg::Type::BOOL, RPCArg::Default{false}, "Derive hardened keys."},
                     {"save", RPCArg::Type::BOOL, RPCArg::Default{false}, "Save derived keys to the wallet."},
                     {"add_to_addressbook", RPCArg::Type::BOOL, RPCArg::Default{false}, "Add derived keys to address book, only applies when saving keys."},
@@ -2774,90 +2222,22 @@ static RPCHelpMan deriverangekeys()
                 sek = sea->vExtKeys[nChain];
             }
         } else
-        if (sInKey == "stealthv1" || sInKey == "stealthv2") {
-            EnsureWalletIsUnlocked(pwallet);
-            bool stealth_v2 = sInKey == "stealthv2";
-            if (fHardened) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Hardened option is invalid when deriving stealth addresses.");
-            }
-            if (f256bit) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "256bit option is invalid when deriving stealth addresses.");
-            }
+        CKeyID keyId;
+        ExtractExtKeyId(sInKey, keyId, CChainParams::EXT_KEY_HASH);
 
-            if (pwallet->idDefaultAccount.IsNull()) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "No default account set.");
-            }
-            ExtKeyAccountMap::iterator mi = pwallet->mapExtAccounts.find(pwallet->idDefaultAccount);
-            if (mi == pwallet->mapExtAccounts.end()) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Unknown account.");
-            }
-            sea = mi->second;
-
-            CHDWalletDB wdb(pwallet->GetDatabase());  // May need to save keys or initialise the stealth v2 chains
-            if (!wdb.TxnBegin()) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "TxnBegin failed.");
-            }
-            size_t num_keys = (nEnd - nStart) + 1;
-            CStealthAddress sxAddr;
-            CEKAStealthKey akStealth;
-            if (!stealth_v2) {
-                uint32_t nChain = sea->nActiveStealth;
-                CStoredExtKey *sek = sea->GetChain(nChain);
-                if (!sek) {
-                    throw JSONRPCError(RPC_WALLET_ERROR, "No active stealth chain found.");
+        ExtKeyAccountMap::iterator mi = pwallet->mapExtAccounts.begin();
+        for (; mi != pwallet->mapExtAccounts.end(); ++mi) {
+            CExtKeyAccount *loop_sea = mi->second;
+            for (uint32_t i = 0; i < loop_sea->vExtKeyIDs.size(); ++i) {
+                if (loop_sea->vExtKeyIDs[i] != keyId) {
+                    continue;
                 }
-                uint32_t nKey = nStart * 2;
-                for (size_t k = 0; k < num_keys; ++k) {
-                    pwallet->NewStealthKeyFromAccount(nullptr, pwallet->idDefaultAccount, "", akStealth, 0, nullptr, false, &nKey, false /* add_to_lookahead */);
-                    nKey += 1;  // NewStealthKeyFromAccount advances nKey
-                    akStealth.SetSxAddr(sxAddr);
-                    result.push_back(sxAddr.ToString());
-
-                    if (fSave &&
-                        !pwallet->HaveStealthAddress(sxAddr) &&
-                        0 != pwallet->SaveStealthAddress(&wdb, sea, akStealth, false)) {
-                        throw JSONRPCError(RPC_WALLET_ERROR, "SaveStealthAddress failed.");
-                    }
-                }
-            } else {
-                uint32_t nScanKey = nStart, nSpendKey = nStart;
-                for (size_t k = 0; k < num_keys; ++k) {
-                    pwallet->NewStealthKeyV2FromAccount(&wdb, pwallet->idDefaultAccount, "", akStealth, 0, nullptr, true, &nScanKey, &nSpendKey, false /* add_to_lookahead */);
-                    nScanKey += 1;
-                    nSpendKey += 1;
-                    akStealth.SetSxAddr(sxAddr);
-                    result.push_back(sxAddr.ToString(true));  // V2 stealth addresses are always formatted in bech32
-
-                    if (fSave &&
-                        !pwallet->HaveStealthAddress(sxAddr) &&
-                        0 != pwallet->SaveStealthAddress(&wdb, sea, akStealth, true)) {
-                        throw JSONRPCError(RPC_WALLET_ERROR, "SaveStealthAddress failed");
-                    }
-                }
+                nChain = i;
+                sek = loop_sea->vExtKeys[i];
+                sea = loop_sea;
             }
-            if (!wdb.TxnCommit()) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "TxnCommit failed.");
-            }
-
-            return result;
-        } else {
-            CKeyID keyId;
-            ExtractExtKeyId(sInKey, keyId, CChainParams::EXT_KEY_HASH);
-
-            ExtKeyAccountMap::iterator mi = pwallet->mapExtAccounts.begin();
-            for (; mi != pwallet->mapExtAccounts.end(); ++mi) {
-                CExtKeyAccount *loop_sea = mi->second;
-                for (uint32_t i = 0; i < loop_sea->vExtKeyIDs.size(); ++i) {
-                    if (loop_sea->vExtKeyIDs[i] != keyId) {
-                        continue;
-                    }
-                    nChain = i;
-                    sek = loop_sea->vExtKeys[i];
-                    sea = loop_sea;
-                }
-                if (sek) {
-                    break;
-                }
+            if (sek) {
+                break;
             }
         }
 
@@ -3258,13 +2638,6 @@ static void ParseOutputs(
                     is_watchonly)) {
                     return ;
                 }
-                if (r.destination.index() == DI::_PKHash) {
-                    CStealthAddress sx;
-                    CKeyID idK = ToKeyID(std::get<PKHash>(r.destination));
-                    if (pwallet->GetStealthLinked(idK, sx)) {
-                        output.pushKV("stealth_address", sx.Encoded(fBech32));
-                    }
-                }
                 output.pushKV("amount", ValueFromAmount(r.amount));
                 amount += r.amount;
 
@@ -3518,31 +2891,6 @@ static void ParseRecords(
             auto mai = pwallet->m_address_book.find(dest);
             if (mai != pwallet->m_address_book.end() && !mai->second.GetLabel().empty()) {
                 output.pushKVEnd("account", mai->second.GetLabel());
-            }
-        }
-
-        // Stealth addresses
-        CStealthAddress sx;
-        if (record.vPath.size() > 0) {
-            if (record.vPath[0] == ORA_STEALTH) {
-                if (record.vPath.size() < 5) {
-                    LogPrintf("%s: Warning, malformed vPath.\n", __func__);
-                } else {
-                    uint32_t sidx;
-                    memcpy(&sidx, &record.vPath[1], 4);
-                    if (pwallet->GetStealthByIndex(sidx, sx)) {
-                        output.pushKVEnd("stealth_address", sx.Encoded());
-                        addresses.push_back(sx.Encoded());
-                    }
-                }
-            }
-        } else {
-            if (extracted && dest.index() == DI::_PKHash) {
-                CKeyID idK = ToKeyID(std::get<PKHash>(dest));
-                if (pwallet->GetStealthLinked(idK, sx)) {
-                    output.pushKVEnd("stealth_address", sx.Encoded());
-                    addresses.push_back(sx.Encoded());
-                }
             }
         }
 
@@ -4957,27 +4305,6 @@ static RPCHelpMan listunspentanon()
         entry.pushKV("txid", out.txhash.GetHex());
         entry.pushKV("vout", out.i);
 
-        if (pout->vPath.size() > 0 && pout->vPath[0] == ORA_STEALTH) {
-            if (pout->vPath.size() < 5) {
-                LogPrintf("%s: Warning, malformed vPath.\n", __func__);
-            } else {
-                uint32_t sidx;
-                memcpy(&sidx, &pout->vPath[1], 4);
-                CStealthAddress sx;
-                if (pwallet->GetStealthByIndex(sidx, sx)) {
-                    entry.pushKV("address", sx.Encoded());
-
-                    auto i = pwallet->m_address_book.find(sx);
-                    if (i != pwallet->m_address_book.end()) {
-                        entry.pushKV("label", i->second.GetLabel());
-                    }
-                    if (setAddress.size() && !setAddress.count(CBitcoinAddress(CTxDestination(sx)))) {
-                        continue;
-                    }
-                }
-            }
-        }
-
         if (!entry.exists("address")) {
             entry.pushKV("address", "unknown");
             if (setAddress.size()) {
@@ -5206,23 +4533,6 @@ static RPCHelpMan listunspentblind()
             const auto i = pwallet->m_address_book.find(address);
             if (i != pwallet->m_address_book.end()) {
                 entry.pushKV("label", i->second.GetLabel());
-            }
-
-            if (address.index() == DI::_PKHash) {
-                CStealthAddress sx;
-                CKeyID idk = ToKeyID(std::get<PKHash>(address));
-                if (pwallet->GetStealthLinked(idk, sx)) {
-                    entry.pushKV("stealth_address", sx.Encoded());
-                    if (!entry.exists("label")) {
-                        auto i = pwallet->m_address_book.find(sx);
-                        if (i != pwallet->m_address_book.end()) {
-                            entry.pushKV("label", i->second.GetLabel());
-                        }
-                    }
-                    if (!address_is_whitelisted && setAddress.count(sx)) {
-                        address_is_whitelisted = true;
-                    }
-                }
             }
 
             std::unique_ptr<SigningProvider> provider = pwallet->GetSolvingProvider(*scriptPubKey);
@@ -7691,123 +7001,6 @@ static RPCHelpMan transactionblinds()
     };
 }
 
-static RPCHelpMan derivefromstealthaddress()
-{
-    return RPCHelpMan{"derivefromstealthaddress",
-                "\nDerive a pubkey from a stealth address and random value." +
-                HELP_REQUIRING_PASSPHRASE,
-                {
-                    {"stealthaddress", RPCArg::Type::STR, RPCArg::Optional::NO, "The stealth address."},
-                    {"ephemeralvalue", RPCArg::Type::STR, RPCArg::Default{""}, "The ephemeral value, interpreted as private key if 32 bytes or public key if 33.\n"
-                    "   If an ephemeral public key is provided the spending private key will be derived, wallet must be unlocked\n"},
-                },
-                RPCResult{
-                    RPCResult::Type::OBJ, "", "", {
-                        {RPCResult::Type::STR, "address", "The derived address"},
-                        {RPCResult::Type::STR_HEX, "pubkey", "The derived public key"},
-                        {RPCResult::Type::STR_HEX, "ephemeral_pubkey", "The ephemeral public key"},
-                        {RPCResult::Type::STR, "ephemeral_privatekey", /*optional=*/true, "The ephemeral privatekey, if provided or generated"},
-                        {RPCResult::Type::STR, "privatekey", /*optional=*/true, "The derived privatekey, if \"ephempubkey\" is provided"},
-                }},
-                RPCExamples{
-            HelpExampleCli("derivefromstealthaddress", "\"stealthaddress\"") +
-            "\nAs a JSON-RPC call\n"
-            + HelpExampleRpc("derivefromstealthaddress", "\"stealthaddress\"")
-                },
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
-{
-    std::shared_ptr<const CWallet> wallet = GetWalletForJSONRPCRequest(request);
-    if (!wallet) return UniValue::VNULL;
-    const CHDWallet *pwallet = GetParticlWallet(wallet.get());
-
-    CBitcoinAddress addr(request.params[0].get_str());
-    if (!addr.IsValidStealthAddress()) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "Must input a stealthaddress.");
-    }
-
-    CStealthAddress sx = std::get<CStealthAddress>(addr.Get());
-
-
-    UniValue result(UniValue::VOBJ);
-
-    CKey sSpendR, sShared, sEphem;
-    CPubKey pkEphem, pkDest;
-    CTxDestination dest;
-
-    if (request.params[1].isStr()) {
-        EnsureWalletIsUnlocked(pwallet);
-
-        std::string s = request.params[1].get_str();
-        if (!IsHex(s)) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "ephemeralvalue must be hex encoded.");
-        }
-
-        if (s.size() == 64) {
-            std::vector<uint8_t> v = ParseHex(s);
-            sEphem.Set(v.data(), true);
-            if (!sEphem.IsValid()) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid ephemeral private key.");
-            }
-        } else
-        if (s.size() == 66) {
-            std::vector<uint8_t> v = ParseHex(s);
-            pkEphem = CPubKey(v.begin(), v.end());
-
-            if (!pkEphem.IsValid()) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid ephemeral public key.");
-            }
-
-            CKey sSpend;
-            if (!pwallet->GetStealthAddressScanKey(sx)) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Scan key not found for stealth address.");
-            }
-            if (!pwallet->GetStealthAddressSpendKey(sx, sSpend)) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Spend key not found for stealth address.");
-            }
-
-            ec_point pEphem;
-            pEphem.resize(EC_COMPRESSED_SIZE);
-            memcpy(&pEphem[0], pkEphem.begin(), pkEphem.size());
-
-            if (StealthSecretSpend(sx.scan_secret, pEphem, sSpend, sSpendR) != 0) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "StealthSecretSpend failed.");
-            }
-
-            pkDest = sSpendR.GetPubKey();
-        } else {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "ephemeralvalue must be 33 byte public key or 32 byte private key.");
-        }
-    } else {
-        sEphem.MakeNewKey(true);
-    }
-
-    if (sEphem.IsValid()) {
-        ec_point pkSendTo;
-        if (0 != StealthSecret(sEphem, sx.scan_pubkey, sx.spend_pubkey, sShared, pkSendTo)) {
-            throw JSONRPCError(RPC_INTERNAL_ERROR, "StealthSecret failed, try again.");
-        }
-
-        pkEphem = sEphem.GetPubKey();
-        pkDest = CPubKey(pkSendTo);
-    }
-
-    dest = GetDestinationForKey(pkDest, OutputType::LEGACY);
-
-    result.pushKV("address", EncodeDestination(dest));
-    result.pushKV("pubkey", HexStr(pkDest));
-    result.pushKV("ephemeral_pubkey", HexStr(pkEphem));
-    if (sEphem.IsValid()) {
-        result.pushKV("ephemeral_privatekey", HexStr(sEphem));
-    }
-    if (sSpendR.IsValid()) {
-        result.pushKV("privatekey", CBitcoinSecret(sSpendR).ToString());
-    }
-
-    return result;
-},
-    };
-}
-
 static RPCHelpMan getkeyimage()
 {
     return RPCHelpMan{"getkeyimage",
@@ -10034,9 +9227,6 @@ Span<const CRPCCommand> GetHDWalletRPCCommands()
         {"wallet", &extkeygenesisimport},
         {"wallet", &extkeyaltversion},
         {"wallet", &getnewextaddress},
-        {"wallet", &getnewstealthaddress},
-        {"wallet", &importstealthaddress},
-        {"wallet", &liststealthaddresses},
 
         {"wallet", &reservebalance},
         {"wallet", &deriverangekeys},
@@ -10062,7 +9252,6 @@ Span<const CRPCCommand> GetHDWalletRPCCommands()
         {"wallet", &walletsettings},
 
         {"wallet", &transactionblinds},
-        {"wallet", &derivefromstealthaddress},
 
         {"wallet", &getkeyimage},
 

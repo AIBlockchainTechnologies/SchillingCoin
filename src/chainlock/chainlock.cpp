@@ -115,8 +115,8 @@ bool Chainlocks::UpdateBestChainlock(const uint256& hash, const chainlock::Chain
     if (pindex) {
         if (pindex->nHeight != clsig.getHeight()) {
             // Should not happen, same as the conflict check from above.
-            LogPrintf("Chainlocks::%s -- height of CLSIG (%s) does not match the specified block's height (%d)\n",
-                      __func__, clsig.ToString(), pindex->nHeight);
+            LogError("Chainlocks::%s -- height of CLSIG (%s) does not match the specified block's height (%d)\n",
+                     __func__, clsig.ToString(), pindex->nHeight);
             // Note: not relaying clsig here
             return false;
         }
@@ -151,13 +151,13 @@ void Chainlocks::AcceptedBlockHeader(gsl::not_null<const CBlockIndex*> pindexNew
     LOCK(cs);
 
     if (pindexNew->GetBlockHash() == bestChainLock.getBlockHash()) {
-        LogPrint(BCLog::CHAINLOCKS, "Chainlocks::%s -- block header %s came in late, updating and enforcing\n",
+        LogDebug(BCLog::CHAINLOCKS, "Chainlocks::%s -- block header %s came in late, updating and enforcing\n",
                  __func__, pindexNew->GetBlockHash().ToString());
 
         if (bestChainLock.getHeight() != pindexNew->nHeight) {
             // Should not happen, same as the conflict check from ProcessNewChainLock.
-            LogPrintf("Chainlocks::%s -- height of CLSIG (%s) does not match the specified block's height (%d)\n",
-                      __func__, bestChainLock.ToString(), pindexNew->nHeight);
+            LogError("Chainlocks::%s -- height of CLSIG (%s) does not match the specified block's height (%d)\n",
+                     __func__, bestChainLock.ToString(), pindexNew->nHeight);
             return;
         }
 

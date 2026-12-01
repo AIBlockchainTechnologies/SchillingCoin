@@ -75,7 +75,7 @@ CSimplifiedMNList::CSimplifiedMNList(std::vector<std::unique_ptr<CSimplifiedMNLi
     mnList{std::move(smlEntries)}
 {
     std::sort(mnList.begin(), mnList.end(), [&](const std::unique_ptr<CSimplifiedMNListEntry>& a, const std::unique_ptr<CSimplifiedMNListEntry>& b) {
-        return a->proRegTxHash.Compare(b->proRegTxHash) < 0;
+        return a->proRegTxHash < b->proRegTxHash;
     });
 }
 
@@ -128,7 +128,7 @@ bool CalcCbTxMerkleRootMNList(uint256& merkleRootRet, gsl::not_null<std::shared_
 
         int64_t nTime2 = GetTimeMicros();
         nTimeMerkle += nTime2 - nTime1;
-        LogPrint(BCLog::BENCH, "            - CalcMerkleRoot: %.2fms [%.2fs]\n", 0.001 * (nTime2 - nTime1),
+        LogDebug(BCLog::BENCH, "            - CalcMerkleRoot: %.2fms [%.2fs]\n", 0.001 * (nTime2 - nTime1),
                  nTimeMerkle * 0.000001);
 
         cached_sml = sml;
@@ -141,7 +141,7 @@ bool CalcCbTxMerkleRootMNList(uint256& merkleRootRet, gsl::not_null<std::shared_
 
         return true;
     } catch (const std::exception& e) {
-        LogPrintf("%s -- failed: %s\n", __func__, e.what());
+        LogError("%s -- failed: %s\n", __func__, e.what());
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "failed-calc-cb-mnmerkleroot");
     }
 }

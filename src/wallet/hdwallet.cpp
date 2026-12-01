@@ -79,18 +79,6 @@ static uint8_t GetOutputType(ChainstateManager *pchainman, const COutPoint &prev
     return 0;
 }
 
-static bool ExtractStealthPrefix(const std::vector<uint8_t> &vData, uint32_t &prefix, size_t offset = 33)
-{
-    prefix = 0;
-    if (vData.size() >= offset + 5 // Have prefix
-        && vData[offset] == DO_STEALTH_PREFIX) {
-        memcpy(&prefix, &vData[offset + 1], 4);
-        prefix = le32toh_internal(prefix);
-        return true;
-    }
-    return false;
-}
-
 static void AppendKey(const CHDWallet *pw, CKey &key, uint32_t nChild, UniValue &derivedKeys) EXCLUSIVE_LOCKS_REQUIRED(pw->cs_wallet)
 {
     UniValue keyobj(UniValue::VOBJ);
@@ -173,8 +161,6 @@ int CHDWallet::FreeExtKeyMaps()
 void CHDWallet::AddOptions(ArgsManager& argsman)
 {
     argsman.AddArg("-defaultlookaheadsize=<n>", strprintf("Number of keys to load into the lookahead pool per chain. (default: %u)", DEFAULT_LOOKAHEAD_SIZE), ArgsManager::ALLOW_ANY, OptionsCategory::PART_WALLET);
-    argsman.AddArg("-stealthv1lookaheadsize=<n>", strprintf("Number of V1 stealth keys to look ahead during a rescan. (default: %u)", DEFAULT_STEALTH_LOOKAHEAD_SIZE), ArgsManager::ALLOW_ANY, OptionsCategory::PART_WALLET);
-    argsman.AddArg("-stealthv2lookaheadsize=<n>", strprintf("Number of V2 stealth keys to look ahead during a rescan. (default: %u)", DEFAULT_STEALTH_LOOKAHEAD_SIZE), ArgsManager::ALLOW_ANY, OptionsCategory::PART_WALLET);
     argsman.AddArg("-extkeysaveancestors", strprintf("On saving a key from the lookahead pool, save all unsaved keys leading up to it too. (default: %s)", "true"), ArgsManager::ALLOW_ANY, OptionsCategory::PART_WALLET);
     argsman.AddArg("-createdefaultmasterkey", strprintf("Generate a random master key and main account if no master key exists. (default: %s)", "false"), ArgsManager::ALLOW_ANY, OptionsCategory::PART_WALLET);
 
@@ -453,7 +439,6 @@ bool CHDWallet::UnsetWalletFlagRV(CHDWalletDB *pwdb, uint64_t flag)
 
 extern int ListLooseExtKeys(CHDWallet *pwallet, int nShowKeys, UniValue &ret, size_t &nKeys);
 extern int ListAccountExtKeys(CHDWallet *pwallet, int nShowKeys, UniValue &ret, size_t &nKeys);
-extern int ListLooseStealthAddresses(UniValue &arr, const CHDWallet *pwallet, bool fShowSecrets, bool fAddressBookInfo, bool show_pubkeys=false, bool bech32=false);
 bool CHDWallet::DumpJson(UniValue &rv, std::string &sError)
 {
     WalletLogPrintf("Dumping wallet to JSON.\n");
@@ -500,174 +485,32 @@ bool CHDWallet::DumpJson(UniValue &rv, std::string &sError)
             CExtKeyPair kp = eKey58.GetKey();
             vChains[c] = kp;
 
-            bool fIsStealth = false;
-            if (chain["use_type"].isStr() && chain["use_type"].get_str() == "stealth") {
-                fIsStealth = true;
-            }
-
             UniValue derivedKeys(UniValue::VARR);
             UniValue derivedKeysH(UniValue::VARR);
 
-
-            if (fIsStealth) {
-                // Dump from pack instead
-            } else {
-                CKey key;
-                uint32_t nChild = 0;
-                for (uint32_t k = 0; k < nDerives; ++k) {
-                    if (kp.Derive(key, nChild)) {
-                        AppendKey(this, key, nChild, derivedKeys);
-                    }
-                    nChild++;
+            CKey key;
+            uint32_t nChild = 0;
+            for (uint32_t k = 0; k < nDerives; ++k) {
+                if (kp.Derive(key, nChild)) {
+                    AppendKey(this, key, nChild, derivedKeys);
                 }
-                chain.pushKV("derived_keys", derivedKeys);
-
-                for (uint32_t k = 0; k < nDerivesH; ++k) {
-                    nChild = k;
-                    SetHardenedBit(nChild);
-                    if (kp.Derive(key, nChild)) {
-                        AppendKey(this, key, nChild, derivedKeysH);
-                    }
-                }
-                chain.pushKV("derived_keys_hardened", derivedKeysH);
+                nChild++;
             }
-        }
-        // Read stealth keys from packs to keep metadata such as prefix
-        size_t nPackStealthAddrs = 0;
-        size_t nPackStealthKeys = 0;
+            chain.pushKV("derived_keys", derivedKeys);
 
-        if (acc["stealth_address_pack"].isNum()) {
-            nPackStealthAddrs = acc["stealth_address_pack"].getInt<int>();
-        }
-        if (acc["stealth_keys_received_pack"].isNum()) {
-            nPackStealthKeys = acc["stealth_keys_received_pack"].getInt<int>();
-        }
-
-        CKeyID idAcc;
-        CBitcoinAddress accIdAddr(acc["id"].get_str());
-
-        if (!accIdAddr.IsValid(CChainParams::EXT_ACC_HASH)) {
-            WalletLogPrintf("%s: ERROR - Invalid account id %s\n", __func__, acc["id"].get_str());
-            acc.pushKV("ERROR", "Invalid account id");
-            continue;
-        }
-
-        accIdAddr.GetKeyID(idAcc, CChainParams::EXT_ACC_HASH);
-        std::map<CKeyID, std::pair<CKey, std::string> > mapStealthKeySpend;
-        UniValue stealthAddresses(UniValue::VARR);
-        std::vector<CEKAStealthKeyPack> aksPak;
-        for (uint32_t i = 0; i <= nPackStealthAddrs; ++i) {
-            if (!wdb.ReadExtStealthKeyPack(idAcc, i, aksPak)) {
-                continue;
+            for (uint32_t k = 0; k < nDerivesH; ++k) {
+                nChild = k;
+                SetHardenedBit(nChild);
+                if (kp.Derive(key, nChild)) {
+                    AppendKey(this, key, nChild, derivedKeysH);
+                }
             }
-
-            for (const auto &sxPacked : aksPak) {
-                UniValue sxAddr(UniValue::VOBJ);
-
-                if (!sxPacked.aks.sLabel.empty()) {
-                    sxAddr.pushKV("label", sxPacked.aks.sLabel);
-                }
-
-                CStealthAddress sx;
-                sxPacked.aks.SetSxAddr(sx);
-                std::string sxStr = sx.ToString();
-
-                sxAddr.pushKV("address", sxStr);
-                sxAddr.pushKV("scan_priv", CBitcoinSecret(sxPacked.aks.skScan).ToString());
-
-                size_t p = sxPacked.aks.akSpend.nParent;
-                if (p >= vChains.size()+1) {
-                    WalletLogPrintf("%s: ERROR - chain out of range %d\n", __func__, p);
-                    acc.pushKV("ERROR", "Invalid chain offset.");
-                    continue;
-                }
-
-                // Chain0 is the account key
-                CExtKeyPair &kp = vChains[p-1];
-
-                CKey kSpend;
-                uint32_t nChild = sxPacked.aks.akSpend.nKey;
-                if (kp.Derive(kSpend, nChild)) {
-                    sxAddr.pushKV("spend_priv", CBitcoinSecret(kSpend).ToString());
-                } else {
-                    WalletLogPrintf("%s: ERROR - Derive failed %u\n", __func__, nChild);
-                    acc.pushKV("ERROR", "Derive spend key failed.");
-                }
-                mapStealthKeySpend[sxPacked.id] = std::make_pair(kSpend, sxStr);
-
-                sxAddr.pushKV("account_chain", (int)sxPacked.aks.akSpend.nParent);
-
-                uint32_t nScanKey = sxPacked.aks.nScanKey;
-                ClearHardenedBit(nScanKey);
-                sxAddr.pushKV("scan_key_offset", util::ToString((int64_t)nScanKey)+"'");
-
-                std::map<CTxDestination, CAddressBookData>::const_iterator mi = m_address_book.find(sx);
-                if (mi != m_address_book.end()) {
-                    // TODO: confirm vPath?
-
-                    if (mi->second.GetLabel() != sxPacked.aks.sLabel) {
-                        sxAddr.pushKV("addr_book_label", mi->second.GetLabel());
-                    }
-                    if (mi->second.purpose) {
-                        sxAddr.pushKV("purpose", PurposeToString(*mi->second.purpose));
-                    }
-
-                    UniValue objDestData(UniValue::VOBJ);
-                    for (const auto &pair : mi->second.destdata) {
-                        sxAddr.pushKV(pair.first, pair.second);
-                    }
-                    if (objDestData.size() > 0) {
-                        sxAddr.pushKV("destdata", objDestData);
-                    }
-                }
-
-                stealthAddresses.push_back(sxAddr);
-            }
+            chain.pushKV("derived_keys_hardened", derivedKeysH);
         }
-
-        acc.pushKV("stealth_addresses", stealthAddresses);
-
-        UniValue stealthReceivedKeys(UniValue::VARR);
-        std::vector<CEKASCKeyPack> asckPak;
-        for (uint32_t i = 0; i <= nPackStealthKeys; ++i) {
-            if (!wdb.ReadExtStealthKeyChildPack(idAcc, i, asckPak)) {
-                continue;
-            }
-
-            for (const auto &keyPacked : asckPak) {
-                UniValue obj(UniValue::VOBJ);
-                obj.pushKV("address", EncodeDestination(PKHash(keyPacked.id)));
-
-                CKey kOut, kSpend;
-
-                std::map<CKeyID, std::pair<CKey, std::string> >::const_iterator mi;
-                if ((mi = mapStealthKeySpend.find(keyPacked.asck.idStealthKey)) == mapStealthKeySpend.end()) {
-                    WalletLogPrintf("%s: ERROR - Unknown stealth key %s\n", __func__, HexStr(keyPacked.asck.idStealthKey));
-                    acc.pushKV("ERROR", "Unknown stealth key.");
-                } else {
-                    obj.pushKV("stealth_address", mi->second.second);
-
-                    if (0 != StealthSharedToSecretSpend(keyPacked.asck.sShared, mi->second.first, kOut)) {
-                        WalletLogPrintf("%s: ERROR - StealthSharedToSecretSpend failed\n", __func__);
-                        acc.pushKV("ERROR", "StealthSharedToSecretSpend failed.");
-                    } else {
-                        obj.pushKV("privkey", CBitcoinSecret(kOut).ToString());
-                    }
-                }
-                stealthReceivedKeys.push_back(obj);
-            }
-        }
-
-        acc.pushKV("keys_received_on_stealth_addresses", stealthReceivedKeys);
     }
-
 
     rv.pushKV("loose_extkeys", extkeys);
     rv.pushKV("accounts", extaccs);
-
-    UniValue stealthAddresses(UniValue::VARR);
-    ListLooseStealthAddresses(stealthAddresses, this, true, true);
-    rv.pushKV("imported_stealth_addresses", stealthAddresses);
 
     return true;
 }
@@ -1096,7 +939,6 @@ bool CHDWallet::Unlock(const SecureString &strWalletPassphrase)
             return true;
         }
 
-        ProcessLockedStealthOutputs();
         ProcessLockedBlindedOutputs();
     }
     smsgModule.WalletUnlocked(this);
@@ -1136,25 +978,19 @@ isminetype CHDWallet::HaveAddress(const CTxDestination &dest)
         return HaveExtKey(id);
     }
 
-    if (dest.index() == DI::_CStealthAddress) {
-        CStealthAddress sx = std::get<CStealthAddress>(dest);
-        return HaveStealthAddress(sx);
-    }
-
     return ISMINE_NO;
 }
 
-isminetype CHDWallet::HaveKey(const CKeyID &address, const CEKAKey *&pak, const CEKASCKey *&pasc, CExtKeyAccount *&pa, CEKLKey *pextkey_info) const
+isminetype CHDWallet::HaveKey(const CKeyID &address, const CEKAKey *&pak, CExtKeyAccount *&pa, CEKLKey *pextkey_info) const
 {
     AssertLockHeld(cs_wallet);
 
     pak = nullptr;
-    pasc = nullptr;
     int rv;
     for (auto it = mapExtAccounts.cbegin(); it != mapExtAccounts.cend(); ++it) {
         pa = it->second;
         isminetype ismine = ISMINE_NO;
-        rv = pa->HaveKey(address, true, pak, pasc, ismine);
+        rv = pa->HaveKey(address, true, pak, ismine);
         if (rv == HK_NO) {
             continue;
         }
@@ -1165,6 +1001,7 @@ isminetype CHDWallet::HaveKey(const CKeyID &address, const CEKAKey *&pak, const 
                 WalletLogPrintf("%s: ExtKeySaveKey failed.\n", __func__);
                 return ISMINE_NO;
             }
+
             // pak moved from mapLookAhead to mapKeys
             AccKeyMap::const_iterator mi = pa->mapKeys.find(address);
             if (mi != pa->mapKeys.end()) {
@@ -1219,9 +1056,8 @@ isminetype CHDWallet::IsMine(const CKeyID &address) const
     LOCK(cs_wallet);
 
     const CEKAKey *pak = nullptr;
-    const CEKASCKey *pasc = nullptr;
     CExtKeyAccount *pa = nullptr;
-    return HaveKey(address, pak, pasc, pa);
+    return HaveKey(address, pak, pa);
 }
 
 bool CHDWallet::HaveKey(const CKeyID &address) const
@@ -1229,9 +1065,8 @@ bool CHDWallet::HaveKey(const CKeyID &address) const
     LOCK(cs_wallet);
 
     const CEKAKey *pak = nullptr;
-    const CEKASCKey *pasc = nullptr;
     CExtKeyAccount *pa = nullptr;
-    return HaveKey(address, pak, pasc, pa) & ISMINE_SPENDABLE ? true : false;
+    return HaveKey(address, pak, pa) & ISMINE_SPENDABLE ? true : false;
 }
 
 isminetype CHDWallet::HaveExtKey(const CKeyID &keyID) const
@@ -1291,29 +1126,28 @@ bool CHDWallet::GetTransaction(const uint256 &txhash, CTransactionRef &tx) const
     return false;
 }
 
-int CHDWallet::GetKey(const CKeyID &address, CKey &keyOut, CExtKeyAccount *&pa, CEKAKey &ak, CKeyID &idStealth) const
+int CHDWallet::GetKey(const CKeyID &address, CKey &keyOut, CExtKeyAccount *&pa, CEKAKey &ak) const
 {
-    int rv = 0;
+    int rv = KS_NONE;
 
     LOCK(cs_wallet);
 
     for (auto it = mapExtAccounts.cbegin(); it != mapExtAccounts.cend(); ++it) {
-        rv = it->second->GetKey(address, keyOut, ak, idStealth);
-
-        if (!rv) {
+        rv = it->second->GetKey(address, keyOut, ak);
+        if (rv == KS_NONE) {
             continue;
         }
+
         pa = it->second;
         return rv;
     }
 
     pa = nullptr;
     auto spk_man = GetLegacyScriptPubKeyMan();
-    if (spk_man) {
-        if (spk_man->GetKey_(address, keyOut)) {
-            return KS_LEGACY;
-        }
+    if (spk_man && spk_man->GetKey_(address, keyOut)) {
+        return KS_LEGACY;
     }
+
     return KS_NONE;
 }
 
@@ -1409,48 +1243,6 @@ bool CHDWallet::GetKeyFromPool(CPubKey &key)
     return 0 == NewKeyFromAccount(key, true, false, false, false, nullptr);
 }
 
-isminetype CHDWallet::HaveStealthAddress(const CStealthAddress &sxAddr) const
-{
-    const CExtKeyAccount *pa;
-    const CEKAStealthKey *pask;
-    return IsMine(sxAddr, pa, pask);
-}
-
-isminetype CHDWallet::IsMine(const CStealthAddress &sxAddr, const CExtKeyAccount *&pa, const CEKAStealthKey *&pask) const
-{
-    std::set<CStealthAddress>::const_iterator si = stealthAddresses.find(sxAddr);
-    if (si != stealthAddresses.end()) {
-        isminetype imSpend = IsMine(si->spend_secret_id);
-        // Retain ISMINE_HARDWARE_DEVICE flag if present
-        if (imSpend & ISMINE_SPENDABLE) {
-            return imSpend;
-        }
-        return (isminetype)((int)ISMINE_WATCH_ONLY_ | (int)imSpend);
-    }
-
-    CKeyID sxId = CPubKey(sxAddr.scan_pubkey).GetID();
-
-    for (auto mi = mapExtAccounts.cbegin(); mi != mapExtAccounts.cend(); ++mi) {
-        CExtKeyAccount *ea = mi->second;
-
-        if (ea->mapStealthKeys.size() < 1) {
-            continue;
-        }
-        AccStealthKeyMap::const_iterator it = ea->mapStealthKeys.find(sxId);
-        if (it != ea->mapStealthKeys.end()) {
-            const CStoredExtKey *sek = ea->GetChain(it->second.akSpend.nParent);
-            if (sek) {
-                pa = ea;
-                pask = &it->second;
-                return sek->IsMine();
-            }
-            break;
-        }
-    }
-
-    return ISMINE_NO;
-}
-
 isminetype CHDWallet::IsMineP2SH(const CScript& script) const
 {
     isminetype result = ISMINE_NO;
@@ -1459,93 +1251,6 @@ isminetype CHDWallet::IsMineP2SH(const CScript& script) const
         result = std::max(result, spk_man->IsMineP2SH(script));
     }
     return result;
-}
-
-bool CHDWallet::GetStealthAddressScanKey(CStealthAddress &sxAddr) const
-{
-    std::set<CStealthAddress>::const_iterator si = stealthAddresses.find(sxAddr);
-    if (si != stealthAddresses.end()) {
-        sxAddr.scan_secret = si->scan_secret;
-        return true;
-    }
-
-    CKeyID sxId = CPubKey(sxAddr.scan_pubkey).GetID();
-
-    for (auto mi = mapExtAccounts.cbegin(); mi != mapExtAccounts.cend(); ++mi) {
-        CExtKeyAccount *ea = mi->second;
-
-        if (ea->mapStealthKeys.size() < 1) {
-            continue;
-        }
-
-        AccStealthKeyMap::const_iterator it = ea->mapStealthKeys.find(sxId);
-        if (it != ea->mapStealthKeys.end()) {
-            sxAddr.scan_secret = it->second.skScan;
-            return true;
-        }
-    }
-
-    return false;
-}
-
-bool CHDWallet::GetStealthAddressSpendKey(const CStealthAddress &sxAddr, CKey &key) const
-{
-    if (GetKey(sxAddr.spend_secret_id, key)) {
-        return true;
-    }
-
-    CKeyID sxId = CPubKey(sxAddr.scan_pubkey).GetID();
-
-    for (auto mi = mapExtAccounts.cbegin(); mi != mapExtAccounts.cend(); ++mi) {
-        CExtKeyAccount *ea = mi->second;
-        AccStealthKeyMap::iterator it = ea->mapStealthKeys.find(sxId);
-        if (it != ea->mapStealthKeys.end()) {
-            if (ea->GetKey(it->second.akSpend, key)) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-bool CHDWallet::ImportStealthAddress(const CStealthAddress &sxAddr, const CKey &skSpend)
-{
-    if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-        WalletLogPrintf("%s: %s.\n", __func__, sxAddr.Encoded());
-    }
-
-    LOCK(cs_wallet);
-
-    // Must add before changing spend_secret
-    stealthAddresses.insert(sxAddr);
-
-    bool fOwned = skSpend.IsValid();
-
-    if (fOwned) {
-        // Owned addresses can only be added when wallet is unlocked
-        if (IsLocked()) {
-            stealthAddresses.erase(sxAddr);
-            return werror("%s: Wallet must be unlocked.", __func__);
-        }
-
-        CPubKey pk = skSpend.GetPubKey();
-        auto spk_man = GetLegacyScriptPubKeyMan();
-        if (spk_man) {
-            if (!spk_man->AddKeyPubKey(skSpend, pk)) {
-                stealthAddresses.erase(sxAddr);
-                return werror("%s: AddKeyPubKey failed.", __func__);
-            }
-        }
-    }
-
-    if (!CHDWalletDB(*m_database).WriteStealthAddress(sxAddr)) {
-        stealthAddresses.erase(sxAddr);
-        return werror("%s: WriteStealthAddress failed.", __func__);
-    }
-    UnsetWalletFlag(WALLET_FLAG_BLANK_WALLET);
-
-    MaybeUpdateBirthTime(GetTime());
-    return true;
 }
 
 bool CHDWallet::AddressBookChangedNotify(const CTxDestination &address, ChangeType nMode)
@@ -1594,8 +1299,6 @@ DBErrors CHDWallet::LoadWallet()
     }
     nReserveBalance = reserve_balance.value();
 
-    m_rescan_stealth_v1_lookahead = gArgs.GetIntArg("-stealthv1lookaheadsize", DEFAULT_STEALTH_LOOKAHEAD_SIZE);
-    m_rescan_stealth_v2_lookahead = gArgs.GetIntArg("-stealthv2lookaheadsize", DEFAULT_STEALTH_LOOKAHEAD_SIZE);
     m_default_lookahead = gArgs.GetIntArg("-defaultlookaheadsize", DEFAULT_LOOKAHEAD_SIZE);
 
     std::string sError;
@@ -1610,7 +1313,6 @@ DBErrors CHDWallet::LoadWallet()
         ExtKeyLoadAccounts();
         ExtKeyLoadAccountPacks();
         ExtKeyLoadLoose();
-        LoadStealthAddresses();
         PrepareLookahead(); // Must happen after ExtKeyLoadAccountPacks
     }
 
@@ -1812,24 +1514,6 @@ bool CHDWallet::DelAddressBookWithDB(WalletBatch& batch, const CTxDestination& a
     {
         LOCK(cs_wallet);
         tIsMine = IsMine(address);
-        if (address.index() == DI::_CStealthAddress) {
-            const CStealthAddress &sxAddr = std::get<CStealthAddress>(address);
-            //bool fOwned; // must check on copy from wallet
-
-            std::set<CStealthAddress>::iterator si = stealthAddresses.find(sxAddr);
-            if (si == stealthAddresses.end()) {
-                WalletLogPrintf("%s: Stealth address not found in wallet.\n", __func__);
-                //return false;
-            } else {
-                //fOwned = si->scan_secret.size() < 32 ? false : true;
-
-                if (stealthAddresses.erase(sxAddr) < 1 ||
-                    !CHDWalletDB(*m_database).EraseStealthAddress(sxAddr)) {
-                    WalletLogPrintf("%s: Error: Remove stealthAddresses failed.\n", __func__);
-                    return false;
-                }
-            }
-        }
     }
 
     if (tIsMine == ISMINE_SPENDABLE &&
@@ -1876,7 +1560,6 @@ int64_t CHDWallet::CountActiveAccountKeys() const
     for (const auto &mi : mapExtAccounts) {
         CExtKeyAccount *pa = mi.second;
         nKeys += pa->mapKeys.size();
-        nKeys += pa->mapStealthChildKeys.size();
         //nKeys += pa->mapLookAhead.size();
     }
 
@@ -2086,7 +1769,7 @@ std::set< std::set<CTxDestination> > CHDWallet::GetAddressGroupings() const
 }
 
 isminetype CHDWallet::IsMine(const CScript &scriptPubKey, CKeyID &keyID,
-    const CEKAKey *&pak, const CEKASCKey *&pasc, CExtKeyAccount *&pa, bool &isInvalid, SigVersion sigversion, CEKLKey *pextkey_info) const
+    const CEKAKey *&pak, CExtKeyAccount *&pa, bool &isInvalid, SigVersion sigversion, CEKLKey *pextkey_info) const
 {
     if (scriptPubKey.StartsWithICS()) {
         CScript scriptA, scriptB;
@@ -2094,12 +1777,12 @@ isminetype CHDWallet::IsMine(const CScript &scriptPubKey, CKeyID &keyID,
             return ISMINE_NO;
         }
 
-        isminetype typeB = IsMine(scriptB, keyID, pak, pasc, pa, isInvalid, sigversion);
+        isminetype typeB = IsMine(scriptB, keyID, pak, pa, isInvalid, sigversion);
         if (typeB & ISMINE_SPENDABLE) {
             return typeB;
         }
 
-        isminetype typeA = IsMine(scriptA, keyID, pak, pasc, pa, isInvalid, sigversion);
+        isminetype typeA = IsMine(scriptA, keyID, pak, pa, isInvalid, sigversion);
         if (typeA & ISMINE_SPENDABLE) {
             int ia = (int)typeA;
             ia &= ~ISMINE_SPENDABLE;
@@ -2125,7 +1808,7 @@ isminetype CHDWallet::IsMine(const CScript &scriptPubKey, CKeyID &keyID,
             isInvalid = true;
             return ISMINE_NO;
         }
-        if ((mine = HaveKey(keyID, pak, pasc, pa, pextkey_info))) {
+        if ((mine = HaveKey(keyID, pak, pa, pextkey_info))) {
             return mine;
         }
         break;
@@ -2146,7 +1829,7 @@ isminetype CHDWallet::IsMine(const CScript &scriptPubKey, CKeyID &keyID,
                 return ISMINE_NO;
             }
         }
-        if ((mine = HaveKey(keyID, pak, pasc, pa, pextkey_info))) {
+        if ((mine = HaveKey(keyID, pak, pa, pextkey_info))) {
             return mine;
         }
         break;
@@ -2177,7 +1860,7 @@ isminetype CHDWallet::IsMine(const CScript &scriptPubKey, CKeyID &keyID,
     case TxoutType::WITNESS_V0_KEYHASH:
     {
         keyID = CKeyID(uint160(vSolutions[0]));
-        if ((mine = HaveKey(keyID, pak, pasc, pa, pextkey_info))) {
+        if ((mine = HaveKey(keyID, pak, pa, pextkey_info))) {
             return mine;
         }
         break;
@@ -2883,10 +2566,9 @@ bool CHDWallet::IsChange(const CTxOutBase *txout) const
 
     CKeyID idk;
     const CEKAKey *pak = nullptr;
-    const CEKASCKey *pasc = nullptr;
     CExtKeyAccount *pa = nullptr;
     bool isInvalid = false;
-    isminetype mine = IsMine(scriptPubKey, idk, pak, pasc, pa, isInvalid);
+    isminetype mine = IsMine(scriptPubKey, idk, pak, pa, isInvalid);
     if (!mine) {
         return false;
     }
@@ -2912,10 +2594,9 @@ bool CHDWallet::GetChangePath(const CScript &script_pubkey, std::vector<uint32_t
 {
     CKeyID idk;
     const CEKAKey *pak = nullptr;
-    const CEKASCKey *pasc = nullptr;
     CExtKeyAccount *pa = nullptr;
     bool isInvalid = false;
-    isminetype mine = IsMine(script_pubkey, idk, pak, pasc, pa, isInvalid);
+    isminetype mine = IsMine(script_pubkey, idk, pak, pa, isInvalid);
     if (!mine) {
         return false;
     }
@@ -2973,18 +2654,6 @@ int CHDWallet::GetChangeAddress(CPubKey &pk)
 
 void CHDWallet::ParseAddressForMetaData(const CTxDestination &addr, COutputRecord &rec)
 {
-    if (addr.index() == DI::_CStealthAddress) {
-        CStealthAddress sx = std::get<CStealthAddress>(addr);
-
-        CStealthAddressIndexed sxi;
-        sx.ToRaw(sxi.addrRaw);
-        uint32_t sxId;
-        if (GetStealthKeyIndex(sxi, sxId)) {
-            rec.vPath.resize(5);
-            rec.vPath[0] = ORA_STEALTH;
-            memcpy(&rec.vPath[1], &sxId, 4);
-        }
-    } else
     if (addr.index() == DI::_CExtPubKey) {
         /*
         CExtPubKey ek = boost::get<CExtPubKey>(addr);
@@ -3062,44 +2731,7 @@ int CHDWallet::ExpandTempRecipients(std::vector<CTempRecipient> &vecSend, CStore
 
         if (r.nType == OUTPUT_STANDARD) {
             std::vector<CTempRecipient> insert_vec;
-            if (r.address.index() == DI::_CStealthAddress) {
-                CStealthAddress sx = std::get<CStealthAddress>(r.address);
-
-                CKey sShared;
-                ec_point pkSendTo;
-
-                int k, nTries = 24;
-                for (k = 0; k < nTries; ++k) { // if StealthSecret fails try again with new ephem key
-                    r.sEphem.MakeNewKey(true);
-                    if (StealthSecret(r.sEphem, sx.scan_pubkey, sx.spend_pubkey, sShared, pkSendTo) == 0) {
-                        break;
-                    }
-                }
-                if (k >= nTries) {
-                    return wserrorN(1, sError, __func__, "Could not generate receiving public key.");
-                }
-
-                CPubKey pkEphem = r.sEphem.GetPubKey();
-                r.pkTo = CPubKey(pkSendTo);
-                CTxDestination dTo;
-                if (IsValidDestination(r.addressColdStaking)) {
-                    dTo = r.pkTo.GetID256();
-                } else {
-                    dTo = PKHash(r.pkTo);
-                }
-                r.scriptPubKey = GetScriptForDestination(dTo);
-                if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-                    WalletLogPrintf("Stealth send to generated address: %s\n", EncodeDestination(dTo));
-                }
-
-                CTempRecipient rd;
-                rd.nType = OUTPUT_DATA;
-                if (0 != MakeStealthData(r.sNarration, sx.prefix, sShared, pkEphem, rd.vData, r.nStealthPrefix, sError)) {
-                    return 1; // sError is set
-                }
-                insert_vec.push_back(rd);
-            } else {
-                if (r.address.index() == DI::_CExtPubKey) {
+            if (r.address.index() == DI::_CExtPubKey) {
                     CExtKeyPair ek = CExtKeyPair(std::get<CExtPubKey>(r.address));
                     CPubKey pkDest;
                     uint32_t nChildKey;
@@ -3176,40 +2808,6 @@ int CHDWallet::ExpandTempRecipients(std::vector<CTempRecipient> &vecSend, CStore
                 sEphem.MakeNewKey(true);
             }
 
-            if (r.address.index() == DI::_CStealthAddress) {
-                CStealthAddress sx = std::get<CStealthAddress>(r.address);
-
-                CKey sShared;
-                ec_point pkSendTo;
-
-                int k, nTries = 24;
-                for (k = 0; k < nTries; ++k) {
-                    if (StealthSecret(sEphem, sx.scan_pubkey, sx.spend_pubkey, sShared, pkSendTo) == 0) {
-                        break;
-                    }
-                    // if StealthSecret fails try again with new ephem key
-                    /* TODO: Make optional
-                    if (0 != pc->DeriveNextKey(sEphem, nChild, true))
-                        return errorN(1, sError, __func__, "DeriveNextKey failed.");
-                    */
-                    sEphem.MakeNewKey(true);
-                }
-                if (k >= nTries) {
-                    return wserrorN(1, sError, __func__, "Could not generate receiving public key.");
-                }
-
-                r.pkTo = CPubKey(pkSendTo);
-                PKHash pkhash = PKHash(r.pkTo);
-
-                r.scriptPubKey = GetScriptForDestination(pkhash);
-                if (sx.prefix.number_bits > 0) {
-                    r.nStealthPrefix = FillStealthPrefix(sx.prefix.number_bits, sx.prefix.bitfield);
-                }
-
-                if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-                    WalletLogPrintf("Creating blind output to stealth generated address: %s\n", EncodeDestination(pkhash));
-                }
-            } else
             if (r.address.index() == DI::_CExtPubKey) {
                 CExtKeyPair ek = CExtKeyPair(std::get<CExtPubKey>(r.address));
                 uint32_t nDestChildKey;
@@ -3267,42 +2865,8 @@ int CHDWallet::ExpandTempRecipients(std::vector<CTempRecipient> &vecSend, CStore
                 sEphem.MakeNewKey(true);
             }
 
-            if (r.pkTo.IsValid() && r.vData.size() >= 33 && r.fNonceSet) {
-                // Output set from fundrawtransactionfrom
-            } else
-            if (r.address.index() == DI::_CStealthAddress) {
-                CStealthAddress sx = std::get<CStealthAddress>(r.address);
-
-                CKey sShared;
-                ec_point pkSendTo;
-                int k, nTries = 24;
-                for (k = 0; k < nTries; ++k) {
-                    if (StealthSecret(sEphem, sx.scan_pubkey, sx.spend_pubkey, sShared, pkSendTo) == 0) {
-                        break;
-                    }
-                    // if StealthSecret fails try again with new ephem key
-                    /* TODO: Make optional
-                    if (0 != pc->DeriveNextKey(sEphem, nChild, true))
-                        return errorN(1, sError, __func__, "DeriveNextKey failed.");
-                    */
-                    sEphem.MakeNewKey(true);
-                }
-                if (k >= nTries) {
-                    return wserrorN(1, sError, __func__, "Could not generate receiving public key.");
-                }
-
-                r.pkTo = CPubKey(pkSendTo);
-                CKeyID idTo = r.pkTo.GetID();
-
-                if (sx.prefix.number_bits > 0) {
-                    r.nStealthPrefix = FillStealthPrefix(sx.prefix.number_bits, sx.prefix.bitfield);
-                }
-
-                if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-                    WalletLogPrintf("Creating anon output to stealth generated address: %s\n", EncodeDestination(PKHash(idTo)));
-                }
-            } else {
-                return wserrorN(1, sError, __func__, "Only able to send to stealth address for now."); // TODO: add more types?
+            if (!(r.pkTo.IsValid() && r.vData.size() >= 33 && r.fNonceSet)) {
+                return wserrorN(1, sError, __func__, "Unsupported RingCT recipient.");
             }
 
             r.sEphem = sEphem;
@@ -3341,15 +2905,7 @@ int CHDWallet::AddCTData(const CCoinControl *coinControl, CTxOutBase *txout, CTe
         if (!r.pkTo.IsValid()) {
             return wserrorN(1, sError, __func__, "Invalid recipient pubkey.");
         }
-        if (coinControl->m_blind_watchonly_visible &&
-            r.address.index() == DI::_CStealthAddress) {
-            CStealthAddress sx = std::get<CStealthAddress>(r.address);
-            uint256 tweak(uint256S("0x444"));
-            CKey tweaked = r.sEphem.Add(tweak.begin());
-            nonce = tweaked.ECDH(CPubKey(sx.scan_pubkey));
-        } else {
-            nonce = r.sEphem.ECDH(r.pkTo);
-        }
+        nonce = r.sEphem.ECDH(r.pkTo);
         CSHA256().Write(nonce.begin(), 32).Finalize(nonce.begin());
         r.nonce = nonce;
     }
@@ -3513,49 +3069,6 @@ bool CTempRecipient::ApplySubFee(CAmount nFee, size_t nSubtractFeeFromAmount, bo
 
 static bool ExpandChangeAddress(CHDWallet *phdw, CTempRecipient &r, std::string &sError) EXCLUSIVE_LOCKS_REQUIRED(phdw->cs_wallet)
 {
-    if (r.address.index() == DI::_CStealthAddress) {
-        CStealthAddress sx = std::get<CStealthAddress>(r.address);
-
-        CKey sShared;
-        ec_point pkSendTo;
-
-        int k, nTries = 24;
-        for (k = 0; k < nTries; ++k) {
-            if (StealthSecret(r.sEphem, sx.scan_pubkey, sx.spend_pubkey, sShared, pkSendTo) == 0) {
-                break;
-            }
-            // if StealthSecret fails try again with new ephem key
-            /* TODO: Make optional
-            if (0 != pc->DeriveNextKey(sEphem, nChild, true))
-                return errorN(1, sError, __func__, "DeriveNextKey failed.");
-            */
-            r.sEphem.MakeNewKey(true);
-        }
-        if (k >= nTries) {
-            return errorN(1, sError, __func__, "Could not generate receiving public key.");
-        }
-
-        CPubKey pkEphem = r.sEphem.GetPubKey();
-        r.pkTo = CPubKey(pkSendTo);
-        PKHash pkhash = PKHash(r.pkTo);
-        r.scriptPubKey = GetScriptForDestination(pkhash);
-
-        if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-            phdw->WalletLogPrintf("Stealth send to generated change address: %s\n", EncodeDestination(pkhash));
-        }
-
-        if (r.nType == OUTPUT_CT || r.nType == OUTPUT_RINGCT) {
-            if (sx.prefix.number_bits > 0) {
-                r.nStealthPrefix = FillStealthPrefix(sx.prefix.number_bits, sx.prefix.bitfield);
-            }
-        } else {
-            if (0 != MakeStealthData(r.sNarration, sx.prefix, sShared, pkEphem, r.vData, r.nStealthPrefix, sError)) {
-                return 1;
-            }
-        }
-        return true;
-    }
-
     if (r.address.index() == DI::_CExtPubKey) {
         CExtKeyPair ek = CExtKeyPair(std::get<CExtPubKey>(r.address));
         uint32_t nChildKey;
@@ -3572,11 +3085,12 @@ static bool ExpandChangeAddress(CHDWallet *phdw, CTempRecipient &r, std::string 
 
     if (r.address.index() == DI::_PKHash) {
         PKHash pkhash = std::get<PKHash>(r.address);
-
         CKeyID idk = ToKeyID(pkhash);
+
         if (!phdw->GetPubKey(idk, r.pkTo)) {
             return errorN(false, sError, __func__, "GetPubKey failed.");
         }
+
         r.scriptPubKey = GetScriptForDestination(pkhash);
 
         return true;
@@ -3594,8 +3108,7 @@ static bool ExpandChangeAddress(CHDWallet *phdw, CTempRecipient &r, std::string 
 
 bool CHDWallet::SetChangeDest(const CCoinControl *coinControl, CTempRecipient &r, std::string &sError)
 {
-    if (r.nType == OUTPUT_CT || r.nType == OUTPUT_RINGCT
-        || r.address.index() == DI::_CStealthAddress) {
+    if (r.nType == OUTPUT_CT || r.nType == OUTPUT_RINGCT) {
         /*
         // TODO: Make optional
         if (0 != pc->DeriveNextKey(r.sEphem, nChild, true))
@@ -6657,28 +6170,25 @@ int CHDWallet::ExtKeyCreateAccount(CStoredExtKey *sekAccount, CKeyID &idMaster, 
         ekaOut.nFlags |= EAF_HAVE_SECRET;
     }
 
-    uint32_t nExternal = 0, nInternal = 0, nStealth = 0;
-    CStoredExtKey *sekExternal = new CStoredExtKey(), *sekInternal = new CStoredExtKey(), *sekStealth = nullptr;
+    uint32_t nExternal = 0, nInternal = 0;
+    CStoredExtKey *sekExternal = new CStoredExtKey(), *sekInternal = new CStoredExtKey();
 
     if (sekAccount->kp.IsValidV()) {
-        CExtKey evExternal, evInternal, evStealth;
+        CExtKey evExternal, evInternal;
         if (sekAccount->DeriveNextKey(evExternal, nExternal, false) != 0 ||
-            sekAccount->DeriveNextKey(evInternal, nInternal, false) != 0 ||
-            sekAccount->DeriveNextKey(evStealth, nStealth, true) != 0) {
+            sekAccount->DeriveNextKey(evInternal, nInternal, false) != 0) {
             return werrorN(1, "Could not derive account chain keys.");
         }
 
         sekExternal->kp = CExtKeyPair(evExternal);
         sekInternal->kp = CExtKeyPair(evInternal);
-
-        sekStealth = new CStoredExtKey();
-        sekStealth->kp = CExtKeyPair(evStealth);
     } else {
         CExtPubKey epExternal, epInternal;
         if (sekAccount->DeriveNextKey(epExternal, nExternal, false) != 0 ||
             sekAccount->DeriveNextKey(epInternal, nInternal, false) != 0) {
             return werrorN(1, "Could not derive account chain keys.");
         }
+
         sekExternal->kp = CExtKeyPair(epExternal);
         sekInternal->kp = CExtKeyPair(epInternal);
     }
@@ -6705,26 +6215,10 @@ int CHDWallet::ExtKeyCreateAccount(CStoredExtKey *sekAccount, CKeyID &idMaster, 
     ekaOut.nActiveExternal = 1;
     ekaOut.nActiveInternal = 2;
 
-    if (sekAccount->kp.IsValidV()) {
-        vSubKeyPath = vAccountPath;
-        if (sekStealth) { // Silence compiler warning
-            sekStealth->mapValue[EKVT_PATH] = PushUInt32(vSubKeyPath, nStealth);
-            sekStealth->nFlags |= EAF_ACTIVE | EAF_IN_ACCOUNT;
-            sekStealth->mapValue[EKVT_KEY_TYPE] = SetChar(v, EKT_STEALTH);
-        }
-
-        ekaOut.vExtKeyIDs.push_back(sekStealth->GetID());
-        ekaOut.vExtKeys.push_back(sekStealth);
-        ekaOut.nActiveStealth = 3;
-    }
-
     if (IsCrypted() &&
         ExtKeyEncrypt(&ekaOut, vMasterKey, false) != 0) {
         delete sekExternal;
         delete sekInternal;
-        if (sekStealth) {
-            delete sekStealth;
-        }
         // sekAccount should be freed in calling function
         return werrorN(1, "ExtKeyEncrypt failed.");
     }
@@ -7607,11 +7101,9 @@ int CHDWallet::ExtKeyLoadAccountPacks()
 
     CKeyID idAccount;
     uint32_t nPack;
-    size_t nKeys = 0, nStealthKeys = 0, nStealthChildKeys = 0;
+    size_t nKeys = 0;
     std::string strType;
     std::vector<CEKAKeyPack> ekPak;
-    std::vector<CEKAStealthKeyPack> aksPak;
-    std::vector<CEKASCKeyPack> asckPak;
 
     unsigned int fFlags = DB_SET_RANGE;
     ssKey << DBKeys::PART_EXTKEYPACK;
@@ -7650,84 +7142,6 @@ int CHDWallet::ExtKeyLoadAccountPacks()
 
     if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
         WalletLogPrintf("Loaded %d keys\n", nKeys);
-    }
-
-    ssKey.clear();
-    ssKey << std::string(DBKeys::PART_SXADDRKEYPACK);
-    fFlags = DB_SET_RANGE;
-    while (wdb.ReadAtCursor(pcursor, ssKey, ssValue, fFlags) == 0) {
-        aksPak.clear();
-        fFlags = DB_NEXT;
-
-        ssKey >> strType;
-        if (strType != DBKeys::PART_SXADDRKEYPACK) {
-            break;
-        }
-
-        ssKey >> idAccount;
-        ssKey >> nPack;
-
-        if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-            WalletLogPrintf("Loading account stealth key pack %s %u\n", idAccount.ToString(), nPack);
-        }
-
-        ExtKeyAccountMap::iterator mi = mapExtAccounts.find(idAccount);
-        if (mi == mapExtAccounts.end()) {
-            WalletLogPrintf("Warning: Unknown account %s.\n", HDAccIDToString(idAccount));
-            continue;
-        }
-        CExtKeyAccount *sea = mi->second;
-
-        ssValue >> aksPak;
-
-        for (auto it = aksPak.begin(); it != aksPak.end(); ++it) {
-            nStealthKeys++;
-            sea->mapStealthKeys[it->id] = it->aks;
-        }
-    }
-
-    if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-        WalletLogPrintf("Loaded %d stealthkey%s.\n", nStealthKeys, nStealthKeys == 1 ? "" : "s");
-    }
-
-    ssKey.clear();
-    ssKey << DBKeys::PART_STEALTHCHILDKEYPACK;
-    fFlags = DB_SET_RANGE;
-    while (wdb.ReadAtCursor(pcursor, ssKey, ssValue, fFlags) == 0) {
-        aksPak.clear();
-        fFlags = DB_NEXT;
-
-        ssKey >> strType;
-        if (strType != DBKeys::PART_STEALTHCHILDKEYPACK) {
-            break;
-        }
-
-        ssKey >> idAccount;
-        ssKey >> nPack;
-
-        if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-            WalletLogPrintf("Loading account stealth child key pack %s %u\n", idAccount.ToString(), nPack);
-        }
-
-        ExtKeyAccountMap::iterator mi = mapExtAccounts.find(idAccount);
-        if (mi == mapExtAccounts.end()) {
-            CBitcoinAddress addr;
-            addr.Set(idAccount, CChainParams::EXT_ACC_HASH);
-            WalletLogPrintf("Warning: Unknown account %s.\n", addr.ToString());
-            continue;
-        }
-        CExtKeyAccount *sea = mi->second;
-
-        ssValue >> asckPak;
-
-        for (auto it = asckPak.begin(); it != asckPak.end(); ++it) {
-            nStealthChildKeys++;
-            sea->mapStealthChildKeys[it->id] = it->asck;
-        }
-    }
-
-    if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-        WalletLogPrintf("Loaded %d stealth child keys\n", nStealthChildKeys);
     }
 
     pcursor->close();
@@ -7788,37 +7202,6 @@ int CHDWallet::ExtKeyAppendToPack(CHDWalletDB *pwdb, CExtKeyAccount *sea, const 
         fUpdateAcc = true;
         sea->nPack++;
     }
-    return 0;
-}
-
-int CHDWallet::ExtKeyAppendToPack(CHDWalletDB *pwdb, CExtKeyAccount *sea, const CKeyID &idKey, const CEKASCKey &asck, bool &fUpdateAcc) const
-{
-    // Must call WriteExtAccount after
-
-    CKeyID idAccount = sea->GetID();
-    std::vector<CEKASCKeyPack> asckPak;
-    if (!pwdb->ReadExtStealthKeyChildPack(idAccount, sea->nPackStealthKeys, asckPak)) {
-        // New pack
-        asckPak.clear();
-        if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-            WalletLogPrintf("Account %s, starting new stealth child keypack %u.\n", idAccount.ToString(), sea->nPackStealthKeys);
-        }
-    }
-
-    try { asckPak.push_back(CEKASCKeyPack(idKey, asck)); } catch (std::exception& e) {
-        return werrorN(1, "%s push_back failed.", __func__);
-    }
-
-    if (!pwdb->WriteExtStealthKeyChildPack(idAccount, sea->nPackStealthKeys, asckPak)) {
-        return werrorN(1, "%s Save key pack %u failed.", __func__, sea->nPackStealthKeys);
-    }
-
-    fUpdateAcc = false;
-    if ((uint32_t)asckPak.size() >= MAX_KEY_PACK_SIZE-1) {
-        sea->nPackStealthKeys++;
-        fUpdateAcc = true;
-    }
-
     return 0;
 }
 
@@ -7944,89 +7327,6 @@ int CHDWallet::ExtKeySaveKey(CExtKeyAccount *sea, const CKeyID &keyId, const CEK
         return werrorN(1, "%s TxnCommit failed.", __func__);
     }
     return 0;
-}
-
-int CHDWallet::ExtKeySaveKey(CHDWalletDB *pwdb, CExtKeyAccount *sea, const CKeyID &keyId, const CEKASCKey &asck) const
-{
-    LogPrint(BCLog::HDWALLET, "%s: %s %s.\n", __func__, sea->GetIDString58(), EncodeDestination(PKHash(keyId)));
-    AssertLockHeld(cs_wallet);
-
-    if (!sea->SaveKey(keyId, asck)) {
-        return werrorN(1, "%s SaveKey failed.", __func__);
-    }
-
-    bool fUpdateAcc;
-    if (0 != ExtKeyAppendToPack(pwdb, sea, keyId, asck, fUpdateAcc)) {
-        return werrorN(1, "%s ExtKeyAppendToPack failed.", __func__);
-    }
-
-    if (fUpdateAcc) { // only necessary if nPackStealth has changed
-        CKeyID idAccount = sea->GetID();
-        if (!pwdb->WriteExtAccount(idAccount, *sea)) {
-            return werrorN(1, "%s WriteExtAccount failed.", __func__);
-        }
-    }
-
-    return 0;
-}
-
-int CHDWallet::ExtKeySaveKey(CExtKeyAccount *sea, const CKeyID &keyId, const CEKASCKey &asck) const
-{
-    AssertLockHeld(cs_wallet);
-
-    CHDWalletDB wdb(*m_database);
-
-    if (!wdb.TxnBegin()) {
-        return werrorN(1, "%s TxnBegin failed.", __func__);
-    }
-
-    if (0 != ExtKeySaveKey(&wdb, sea, keyId, asck)) {
-        wdb.TxnAbort();
-        return 1;
-    }
-
-    if (!wdb.TxnCommit()) {
-        return werrorN(1, "%s TxnCommit failed.", __func__);
-    }
-    return 0;
-}
-
-int CHDWallet::ExtKeyUpdateStealthAddress(CHDWalletDB *pwdb, CExtKeyAccount *sea, CKeyID &sxId, std::string &sLabel)
-{
-    AssertLockHeld(cs_wallet);
-    LogPrint(BCLog::HDWALLET, "%s %s\n", GetDisplayName(), __func__);
-
-    AccStealthKeyMap::iterator it = sea->mapStealthKeys.find(sxId);
-    if (it == sea->mapStealthKeys.end()) {
-        return werrorN(1, "%s: Stealth key not in account.", __func__);
-    }
-
-    if (it->second.sLabel == sLabel) {
-        return 0; // no change
-    }
-
-    CKeyID accId = sea->GetID();
-    std::vector<CEKAStealthKeyPack> aksPak;
-    for (uint32_t i = 0; i <= sea->nPackStealth; ++i) {
-        if (!pwdb->ReadExtStealthKeyPack(accId, i, aksPak)) {
-            return werrorN(1, "%s: ReadExtStealthKeyPack %d failed.", __func__, i);
-        }
-
-        std::vector<CEKAStealthKeyPack>::iterator itp;
-        for (itp = aksPak.begin(); itp != aksPak.end(); ++itp) {
-            if (itp->id == sxId) {
-                itp->aks.sLabel = sLabel;
-                if (!pwdb->WriteExtStealthKeyPack(accId, i, aksPak)) {
-                    return werrorN(1, "%s: WriteExtStealthKeyPack %d failed.", __func__, i);
-                }
-
-                it->second.sLabel = sLabel;
-                return 0;
-            }
-        }
-    }
-
-    return werrorN(1, "%s: Stealth key not in db.", __func__);
 }
 
 int CHDWallet::ExtKeyNewIndex(CHDWalletDB *pwdb, const CKeyID &idKey, uint32_t &index)
@@ -8223,430 +7523,6 @@ int CHDWallet::NewKeyFromAccount(CPubKey &pkOut, bool fInternal, bool fHardened,
     } else {
         AddressBookChangedNotify(PKHash(pkOut), CT_NEW);
     }
-    return 0;
-}
-
-int CHDWallet::NewStealthKeyFromAccount(
-    CHDWalletDB *pwdb, const CKeyID &idAccount, const std::string &sLabel,
-    CEKAStealthKey &akStealthOut, uint32_t nPrefixBits, const char *pPrefix, bool fBech32, uint32_t *pscankey_num, bool add_to_lookahead)
-{
-    // Scan secrets must be stored uncrypted - always derive hardened keys
-
-    if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-        WalletLogPrintf("%s %s%s.\n", __func__, HDAccIDToString(idAccount), pscankey_num ? " for lookahead" : "");
-        AssertLockHeld(cs_wallet);
-    }
-
-    assert(pwdb || pscankey_num);
-
-    if (IsLocked()) {
-        return werrorN(1, "%s Wallet must be unlocked to derive hardened keys.", __func__);
-    }
-
-    ExtKeyAccountMap::iterator mi = mapExtAccounts.find(idAccount);
-    if (mi == mapExtAccounts.end()) {
-        return werrorN(1, "%s Unknown account.", __func__);
-    }
-
-    CExtKeyAccount *sea = mi->second;
-    uint32_t nChain = sea->nActiveStealth;
-    CStoredExtKey *sek = sea->GetChain(nChain);
-    if (!sek) {
-        return werrorN(1, "%s Stealth chain unknown %d.", __func__, nChain);
-    }
-
-    uint32_t nChildBkp = sek->nHGenerated;
-
-    CKey kScan, kSpend;
-    uint32_t nScanOut = 0, nSpendOut = 0;
-    if (pscankey_num) {
-        if (0 != sek->DeriveKey(kScan, *pscankey_num, nScanOut, true)) {
-            return werrorN(1, "%s Derive failed.", __func__);
-        }
-        if (0 != sek->DeriveKey(kSpend, WithoutHardenedBit(nScanOut) + 1, nSpendOut, true)) {
-            return werrorN(1, "%s Derive failed.", __func__);
-        }
-        *pscankey_num = WithoutHardenedBit(nSpendOut);
-    } else {
-        if (0 != sek->DeriveNextKey(kScan, nScanOut, true)) {
-            return werrorN(1, "%s Derive failed.", __func__);
-        }
-        if (0 != sek->DeriveNextKey(kSpend, nSpendOut, true)) {
-            sek->SetCounter(nChildBkp, true);
-            return werrorN(1, "%s Derive failed.", __func__);
-        }
-    }
-
-    uint32_t nPrefix = 0;
-    if (pPrefix) {
-        if (!ExtractStealthPrefix(pPrefix, nPrefix)) {
-            return werrorN(1, "%s ExtractStealthPrefix.", __func__);
-        }
-    } else
-    if (nPrefixBits > 0) {
-        // If pPrefix is null, set nPrefix from the hash of kSpend
-        uint8_t tmp32[32];
-        CSHA256().Write(UCharCast(kSpend.begin()), 32).Finalize(tmp32);
-        memcpy(&nPrefix, tmp32, 4);
-        nPrefix = le32toh_internal(nPrefix);
-    }
-
-    uint32_t nMask = SetStealthMask(nPrefixBits);
-    nPrefix = nPrefix & nMask;
-
-    CPubKey pkSpend = kSpend.GetPubKey();
-    akStealthOut = CEKAStealthKey(nChain, nScanOut, kScan, nChain, nSpendOut, pkSpend, nPrefixBits, nPrefix);
-    akStealthOut.sLabel = sLabel;
-    if (pscankey_num) {
-        if (add_to_lookahead) {
-            CKeyID idKey = akStealthOut.GetID();
-            auto insert = sea->mapStealthKeys.insert(std::pair<CKeyID, CEKAStealthKey>(idKey, akStealthOut));
-            sea->setLookAheadStealth.insert(&insert.first->second);
-        }
-    } else
-    if (0 != SaveStealthAddress(pwdb, sea, akStealthOut, fBech32)) {
-        return werrorN(1, "SaveStealthAddress failed.");
-    }
-
-    return 0;
-}
-
-int CHDWallet::NewStealthKeyFromAccount(const std::string &sLabel, CEKAStealthKey &akStealthOut, uint32_t nPrefixBits, const char *pPrefix, bool fBech32)
-{
-    {
-        LOCK(cs_wallet);
-        CHDWalletDB wdb(*m_database);
-
-        if (!wdb.TxnBegin()) {
-            return werrorN(1, "%s TxnBegin failed.", __func__);
-        }
-
-        if (0 != NewStealthKeyFromAccount(&wdb, idDefaultAccount, sLabel, akStealthOut, nPrefixBits, pPrefix, fBech32)) {
-            wdb.TxnAbort();
-            return 1;
-        }
-
-        if (!wdb.TxnCommit()) {
-            return werrorN(1, "%s TxnCommit failed.", __func__);
-        }
-    }
-
-    CStealthAddress sxAddr;
-    akStealthOut.SetSxAddr(sxAddr);
-    AddressBookChangedNotify(sxAddr, CT_NEW);
-    return 0;
-}
-
-int CHDWallet::InitAccountStealthV2Chains(CHDWalletDB *pwdb, CExtKeyAccount *sea)
-{
-    AssertLockHeld(cs_wallet);
-    LogPrint(BCLog::HDWALLET, "%s: %s %s.\n", GetDisplayName(), __func__, sea->GetIDString58());
-
-    CStoredExtKey *sekAccount = sea->GetChain(0);
-    if (!sekAccount) {
-        return 1;
-    }
-
-    CExtKey vkAcc0, vkAcc0_0, vkAccount = sekAccount->kp.GetExtKey();
-    if (!vkAccount.Derive(vkAcc0, 0) ||
-        !vkAcc0.Derive(vkAcc0_0, 0)) {
-        return werrorN(1, "%s: Derive failed.", __func__);
-    }
-
-    std::string msg = "Scan chain secret seed";
-    std::vector<uint8_t> vData, vchSig;
-
-    // Use BTC_MESSAGE_MAGIC for backwards wallet compatibility
-    if (!vkAcc0_0.key.SignCompact(MessageHash(msg, BTC_MESSAGE_MAGIC), vchSig)) {
-        return werrorN(1, "%s: Sign failed.", __func__);
-    }
-
-    CPubKey pk = vkAcc0.key.GetPubKey();
-    vchSig.insert(vchSig.end(), pk.begin(), pk.end());
-
-    CExtKey evStealthScan;
-    evStealthScan.SetSeed(vchSig.data(), vchSig.size());
-
-    CStoredExtKey *sekStealthScan = new CStoredExtKey();
-    sekStealthScan->kp = CExtKeyPair(evStealthScan);
-    std::vector<uint32_t> vPath;
-    //sekStealthScan->SetPath(vPath);
-    sekStealthScan->nFlags |= EAF_ACTIVE | EAF_IN_ACCOUNT;
-    sekStealthScan->mapValue[EKVT_KEY_TYPE] = SetChar(vData, EKT_STEALTH_SCAN);
-    sea->InsertChain(sekStealthScan);
-    CKeyID id_scan = sekStealthScan->GetID();
-    mapExtKeys[id_scan] = sekStealthScan;
-    uint32_t nStealthScanChain = sea->NumChains();
-
-    CExtKey evStealthSpend;
-    uint32_t nStealthSpend;
-    if (0 != sekAccount->DeriveKey(evStealthSpend, particl::CHAIN_NO_STEALTH_SPEND, nStealthSpend, true)) {
-        return werrorN(1, "%s: Could not derive account chain keys.", __func__);
-    }
-
-    vPath.clear();
-    AppendPath(sekAccount, vPath);
-
-    CStoredExtKey *sekStealthSpend = new CStoredExtKey();
-    sekStealthSpend->kp = CExtKeyPair(evStealthSpend);
-    vPath.push_back(nStealthSpend);
-    sekStealthSpend->SetPath(vPath);
-    sekStealthSpend->nFlags |= EAF_ACTIVE | EAF_IN_ACCOUNT;
-    sekStealthSpend->mapValue[EKVT_KEY_TYPE] = SetChar(vData, EKT_STEALTH_SPEND);
-    sea->InsertChain(sekStealthSpend);
-    CKeyID id_spend = sekStealthSpend->GetID();
-    mapExtKeys[id_spend] = sekStealthSpend;
-    uint32_t nStealthSpendChain = sea->NumChains();
-
-    sea->mapValue[EKVT_STEALTH_SCAN_CHAIN] = SetCompressedInt64(vData, nStealthScanChain);
-    sea->mapValue[EKVT_STEALTH_SPEND_CHAIN] = SetCompressedInt64(vData, nStealthSpendChain);
-
-    if (IsCrypted() &&
-        (ExtKeyEncrypt(sekStealthScan, vMasterKey, false) != 0 ||
-         ExtKeyEncrypt(sekStealthSpend, vMasterKey, false) != 0)) {
-        return werrorN(1, "%s: ExtKeyEncrypt failed.", __func__);
-    }
-
-    if (!pwdb->WriteExtKey(id_scan, *sekStealthScan) ||
-        !pwdb->WriteExtKey(id_spend, *sekStealthSpend)) {
-        return werrorN(1, "%s WriteExtKey failed.", __func__);
-    }
-
-    CKeyID idAccount = sea->GetID();
-    if (!pwdb->WriteExtAccount(idAccount, *sea)) {
-        return werrorN(1, "%s WriteExtAccount failed.", __func__);
-    }
-
-    return 0;
-}
-
-int CHDWallet::SaveStealthAddress(CHDWalletDB *pwdb, CExtKeyAccount *sea, const CEKAStealthKey &akStealth, bool fBech32)
-{
-    LogPrint(BCLog::HDWALLET, "%s %s\n", GetDisplayName(), __func__);
-    assert(sea);
-
-    std::vector<CEKAStealthKeyPack> aksPak;
-    CKeyID idKey = akStealth.GetID();
-    CKeyID idAccount = sea->GetID();
-
-    uint32_t nScanChain = akStealth.nScanParent;
-    uint32_t nSpendChain = akStealth.akSpend.nParent;
-
-    bool is_v1_key = nScanChain == nSpendChain; // v2 stealth addresses use two chains.
-
-    CStoredExtKey *sekScan, *sekSpend;
-    if (!(sekScan = sea->GetChain(nScanChain))) {
-        return werrorN(1, "Unknown scan chain.");
-    }
-    if (!(sekSpend = sea->GetChain(nSpendChain))) {
-        return werrorN(1, "Unknown spend chain.");
-    }
-
-    // Update counters, necessary if stealthkey was lookahead
-    if (sekScan->nHGenerated <= WithoutHardenedBit(akStealth.nScanKey)) {
-        sekScan->nHGenerated = WithoutHardenedBit(akStealth.nScanKey) + 1;
-    }
-    if (sekSpend->nHGenerated <= WithoutHardenedBit(akStealth.akSpend.nKey)) {
-        sekSpend->nHGenerated = WithoutHardenedBit(akStealth.akSpend.nKey) + 1;
-    }
-
-    sea->mapStealthKeys[idKey] = akStealth;
-
-    if (!pwdb->ReadExtStealthKeyPack(idAccount, sea->nPackStealth, aksPak)) {
-        // New pack
-        aksPak.clear();
-        if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-            WalletLogPrintf("Account %s, starting new stealth keypack %u.\n", HDAccIDToString(idAccount), sea->nPackStealth);
-        }
-    }
-
-    aksPak.push_back(CEKAStealthKeyPack(idKey, akStealth));
-    if (!pwdb->WriteExtStealthKeyPack(idAccount, sea->nPackStealth, aksPak)) {
-        sea->mapStealthKeys.erase(idKey);
-        return werrorN(1, "WriteExtStealthKeyPack failed.");
-    }
-
-    if (!pwdb->WriteExtKey(sea->vExtKeyIDs[nScanChain], *sekScan) ||
-        (!is_v1_key && !pwdb->WriteExtKey(sea->vExtKeyIDs[nSpendChain], *sekSpend))) {
-        sea->mapStealthKeys.erase(idKey);
-        return werrorN(1, "WriteExtKey failed.");
-    }
-
-    std::vector<uint32_t> vPath;
-    uint32_t idIndex;
-    bool requireUpdateDB;
-    if (0 == ExtKeyGetIndex(pwdb, sea, idIndex, requireUpdateDB)) {
-        vPath.push_back(idIndex); // first entry is the index to the account / master key
-    }
-
-    // V1 stealth addrs use the path of the scan secret
-    bool have_path = false;
-    if (is_v1_key) {
-        if (0 == AppendChainPath(sekScan, vPath)) {
-            uint32_t nChild = akStealth.nScanKey;
-            vPath.push_back(SetHardenedBit(nChild));
-            have_path = true;
-        }
-    } else
-    if (0 == AppendChainPath(sekSpend, vPath)) {
-        vPath.push_back(akStealth.akSpend.nKey);
-        have_path = true;
-    }
-
-    if (!have_path) {
-        WalletLogPrintf("Warning: %s - missing path value.\n", __func__);
-        vPath.clear();
-    }
-
-    if ((uint32_t)aksPak.size() >= MAX_KEY_PACK_SIZE-1) {
-        sea->nPackStealth++;
-    }
-    if (((uint32_t)aksPak.size() >= MAX_KEY_PACK_SIZE-1 || requireUpdateDB)
-        && !pwdb->WriteExtAccount(idAccount, *sea)) {
-        return werrorN(1, "WriteExtAccount failed.");
-    }
-
-    CStealthAddress sxAddr;
-    if (0 != akStealth.SetSxAddr(sxAddr)) {
-        return werrorN(1, "SetSxAddr failed.");
-    }
-
-    SetAddressBook(pwdb, sxAddr, akStealth.sLabel, AddressPurpose::RECEIVE, vPath, false, fBech32);
-
-    return 0;
-}
-
-int CHDWallet::NewStealthKeyV2FromAccount(
-    CHDWalletDB *pwdb, const CKeyID &idAccount, const std::string &sLabel,
-    CEKAStealthKey &akStealthOut, uint32_t nPrefixBits, const char *pPrefix, bool fBech32, uint32_t *pscankey_num, uint32_t *pspendkey_num, bool add_to_lookahead)
-{
-    // Scan secrets must be stored uncrypted - always derive hardened keys
-
-    if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-        WalletLogPrintf("%s %s%s.\n", __func__, HDAccIDToString(idAccount), pscankey_num ? " for lookahead" : "");
-        AssertLockHeld(cs_wallet);
-    }
-
-    assert(pwdb || pscankey_num);
-
-    if (IsLocked()) {
-        return werrorN(1, "%s Wallet must be unlocked to derive hardened keys.", __func__);
-    }
-
-    ExtKeyAccountMap::iterator mi = mapExtAccounts.find(idAccount);
-    if (mi == mapExtAccounts.end()) {
-        return werrorN(1, "%s Unknown account.", __func__);
-    }
-
-    CExtKeyAccount *sea = mi->second;
-    uint64_t nScanChain = 0, nSpendChain = 0;
-    CStoredExtKey *sekScan = nullptr, *sekSpend = nullptr;
-    mapEKValue_t::iterator mvi = sea->mapValue.find(EKVT_STEALTH_SCAN_CHAIN);
-    if (mvi == sea->mapValue.end()) {
-        if (0 != InitAccountStealthV2Chains(pwdb, sea)) {
-            return werrorN(1, "%s InitAccountStealthV2Chains failed.", __func__);
-        }
-        mvi = sea->mapValue.find(EKVT_STEALTH_SCAN_CHAIN);
-    }
-
-    if (mvi != sea->mapValue.end()) {
-        GetCompressedInt64(mvi->second, nScanChain);
-        sekScan = sea->GetChain(nScanChain);
-    }
-    if (!sekScan) {
-        return werrorN(1, "%s Unknown stealth scan chain.", __func__);
-    }
-
-    mvi = sea->mapValue.find(EKVT_STEALTH_SPEND_CHAIN);
-    if (mvi != sea->mapValue.end()) {
-        GetCompressedInt64(mvi->second, nSpendChain);
-        sekSpend = sea->GetChain(nSpendChain);
-    }
-    if (!sekSpend) {
-        return werrorN(1, "%s Unknown stealth spend chain.", __func__);
-    }
-
-    CKey kScan;
-    CPubKey pkSpend;
-    uint32_t nScanOut = 0, nSpendGenerated = 0;
-    if (pscankey_num) {
-        assert(pspendkey_num);
-        if (0 != sekScan->DeriveKey(kScan, *pscankey_num, nScanOut, true)) {
-            return werrorN(1, "Derive failed.");
-        }
-        *pscankey_num = WithoutHardenedBit(nScanOut);
-        if (0 != sekSpend->DeriveKey(pkSpend, *pspendkey_num, nSpendGenerated, true)) {
-            return werrorN(1, "Derive failed.");
-        }
-        *pspendkey_num = WithoutHardenedBit(nSpendGenerated);
-    } else {
-        if (0 != sekScan->DeriveNextKey(kScan, nScanOut, true)) {
-            return werrorN(1, "Derive failed.");
-        }
-        if (0 != sekSpend->DeriveNextKey(pkSpend, nSpendGenerated, true)) {
-            return werrorN(1, "Derive failed.");
-        }
-    }
-
-    uint32_t nPrefix = 0;
-    if (pPrefix) {
-        if (!ExtractStealthPrefix(pPrefix, nPrefix))
-            return werrorN(1, "ExtractStealthPrefix failed.");
-    } else
-    if (nPrefixBits > 0) {
-        // If pPrefix is null, set nPrefix from the hash of kScan
-        uint8_t tmp32[32];
-        CSHA256().Write(UCharCast(kScan.begin()), 32).Finalize(tmp32);
-        memcpy(&nPrefix, tmp32, 4);
-        nPrefix = le32toh_internal(nPrefix);
-    }
-
-    uint32_t nMask = SetStealthMask(nPrefixBits);
-    nPrefix = nPrefix & nMask;
-    akStealthOut = CEKAStealthKey(nScanChain, nScanOut, kScan, nSpendChain, WithHardenedBit(nSpendGenerated), pkSpend, nPrefixBits, nPrefix);
-    akStealthOut.sLabel = sLabel;
-
-    if (pscankey_num) {
-        if (add_to_lookahead) {
-            CKeyID idKey = akStealthOut.GetID();
-            auto insert = sea->mapStealthKeys.insert(std::pair<CKeyID, CEKAStealthKey>(idKey, akStealthOut));
-            sea->setLookAheadStealthV2.insert(&insert.first->second);
-        }
-    } else
-    if (0 != SaveStealthAddress(pwdb, sea, akStealthOut, fBech32)) {
-        return werrorN(1, "SaveStealthAddress failed.");
-    }
-
-    return 0;
-}
-
-int CHDWallet::NewStealthKeyV2FromAccount(const std::string &sLabel, CEKAStealthKey &akStealthOut, uint32_t nPrefixBits, const char *pPrefix, bool fBech32)
-{
-    {
-        LOCK(cs_wallet);
-        CHDWalletDB wdb(*m_database);
-
-        if (!wdb.TxnBegin()) {
-            return werrorN(1, "%s TxnBegin failed.", __func__);
-        }
-
-        if (0 != NewStealthKeyV2FromAccount(&wdb, idDefaultAccount, sLabel, akStealthOut, nPrefixBits, pPrefix, fBech32)) {
-            wdb.TxnAbort();
-            ExtKeyRemoveAccountFromMapsAndFree(idDefaultAccount);
-            ExtKeyLoadAccount(&wdb, idDefaultAccount);
-            return 1;
-        }
-
-        if (!wdb.TxnCommit()) {
-            ExtKeyRemoveAccountFromMapsAndFree(idDefaultAccount);
-            ExtKeyLoadAccount(&wdb, idDefaultAccount);
-            return werrorN(1, "%s TxnCommit failed.", __func__);
-        }
-    }
-
-    CStealthAddress sxAddr;
-    akStealthOut.SetSxAddr(sxAddr);
-    AddressBookChangedNotify(sxAddr, CT_NEW);
     return 0;
 }
 
@@ -9063,10 +7939,7 @@ bool CHDWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CTrans
         tr.fSubtractFeeFromAmount = rec.fSubtractFeeFromAmount;
 
         tr.fScriptSet = true;
-
-        tr.scriptPubKey = GetScriptForDestination(rec.dest);
-        //tr.address = rec.address;
-        //tr.sNarration = rec.sNarr;
+        tr.scriptPubKey = rec.scriptPubKey;
 
         vecSendB.emplace_back(tr);
     }
@@ -9169,15 +8042,6 @@ bool CHDWallet::CommitTransaction(CWalletTx &wtxNew, CTransactionRecord &rtx, Tx
         AddToRecord(rtx, *tx, TxStateInactive{});
         wtx_broadcast = &wtxNew;
     } else {
-        mapValue_t mapNarr;
-        FindStealthTransactions(*tx, mapNarr);
-
-        if (!mapNarr.empty()) {
-            for (const auto &item : mapNarr) {
-                mapValue[item.first] = item.second;
-            }
-        }
-
         // Add tx to wallet, because if it has change it's also ours,
         // otherwise just for transaction history.
         AddToWallet(tx, TxStateInactive{}, [&](CWalletTx& wtx, bool new_tx) {
@@ -9248,50 +8112,6 @@ bool CHDWallet::DummySignTx(CMutableTransaction &txNew, const std::vector<CTxOut
     return true;
 }
 
-int CHDWallet::LoadStealthAddresses()
-{
-    LogPrint(BCLog::HDWALLET, "%s %s\n", GetDisplayName(), __func__);
-
-    LOCK(cs_wallet);
-
-    CHDWalletDB wdb(*m_database);
-
-    Dbc *pcursor;
-    if (!(pcursor = wdb.GetCursor())) {
-        return werrorN(1, "%s: cannot create DB cursor", __func__);
-    }
-
-    DataStream ssKey{};
-    DataStream ssValue{};
-
-    CBitcoinAddress addr;
-    CStealthAddress sx;
-    std::string strType;
-
-    unsigned int fFlags = DB_SET_RANGE;
-    ssKey << std::string(DBKeys::PART_SXADDR);
-    while (wdb.ReadAtCursor(pcursor, ssKey, ssValue, fFlags) == 0) {
-        fFlags = DB_NEXT;
-
-        ssKey >> strType;
-        if (strType != DBKeys::PART_SXADDR) {
-            break;
-        }
-
-        ssValue >> sx;
-        if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-            WalletLogPrintf("Loading stealth address %s\n", sx.Encoded());
-        }
-
-        stealthAddresses.insert(sx);
-    }
-    pcursor->close();
-
-    LogPrint(BCLog::HDWALLET, "Loaded %u stealth address.\n", stealthAddresses.size());
-
-    return 0;
-}
-
 int CHDWallet::LoadMasterKeys()
 {
     LogPrint(BCLog::HDWALLET, "%s %s\n", GetDisplayName(), __func__);
@@ -9334,300 +8154,6 @@ int CHDWallet::LoadMasterKeys()
     pcursor->close();
 
     return 0;
-}
-
-bool CHDWallet::IndexStealthKey(CHDWalletDB *pwdb, uint160 &hash, const CStealthAddressIndexed &sxi, uint32_t &id)
-{
-    AssertLockHeld(cs_wallet);
-    LogPrint(BCLog::HDWALLET, "%s: Indexing new stealth key.\n", __func__);
-
-    uint32_t lastId = 0xFFFFFFFF;
-    id = 0;
-
-    if (!pwdb->ReadFlag("sxLastI", (int32_t&)id)) {
-        if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-            WalletLogPrintf("Warning: %s - ReadFlag sxLastI failed.\n", __func__);
-        }
-    }
-
-    id++;
-
-    if (id == lastId) {
-        return werror("%s: Wallet stealth index is full!", __func__); // expect multiple wallets per node before anyone hits this
-    }
-
-    if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-        WalletLogPrintf("%s: New index %u.\n", __func__, id);
-    }
-
-    if (!pwdb->WriteStealthAddressIndex(id, sxi) ||
-        !pwdb->WriteStealthAddressIndexReverse(hash, id) ||
-        !pwdb->WriteFlag("sxLastI", (int32_t&)id)) {
-        return werror("%s: Write failed.", __func__);
-    }
-
-    return true;
-}
-
-bool CHDWallet::GetStealthKeyIndex(CHDWalletDB *pwdb, const CStealthAddressIndexed &sxi, uint32_t &id)
-{
-    AssertLockHeld(cs_wallet);
-
-    uint160 hash = Hash160(sxi.addrRaw);
-    if (pwdb->ReadStealthAddressIndexReverse(hash, id)) {
-        return true;
-    }
-
-    return IndexStealthKey(pwdb, hash, sxi, id);
-}
-
-bool CHDWallet::GetStealthKeyIndex(const CStealthAddressIndexed &sxi, uint32_t &id)
-{
-    LOCK(cs_wallet);
-    CHDWalletDB wdb(*m_database);
-
-    return GetStealthKeyIndex(&wdb, sxi, id);
-}
-
-bool CHDWallet::UpdateStealthAddressIndex(const CKeyID &idK, const CStealthAddressIndexed &sxi, uint32_t &id)
-{
-    LOCK(cs_wallet);
-
-    uint160 hash = Hash160(sxi.addrRaw);
-
-    CHDWalletDB wdb(*m_database);
-
-    if (wdb.ReadStealthAddressIndexReverse(hash, id)) {
-        if (!wdb.WriteStealthAddressLink(idK, id)) {
-            return werror("%s: WriteStealthAddressLink failed.\n", __func__);
-        }
-        return true;
-    }
-
-    if (!IndexStealthKey(&wdb, hash, sxi, id)) {
-        return werror("%s: IndexStealthKey failed.\n", __func__);
-    }
-
-    if (!wdb.WriteStealthAddressLink(idK, id)) {
-        return werror("%s: Write failed.\n", __func__);
-    }
-
-    return true;
-}
-
-bool CHDWallet::GetStealthByIndex(uint32_t sxId, CStealthAddress &sx) const
-{
-    LOCK(cs_wallet);
-
-    // TODO: cache stealth addresses
-
-    CHDWalletDB wdb(*m_database);
-
-    CStealthAddressIndexed sxi;
-    if (!wdb.ReadStealthAddressIndex(sxId, sxi)) {
-        return false;
-    }
-    if (sxi.addrRaw.size() < MIN_STEALTH_RAW_SIZE) {
-        return werror("%s: Incorrect size for stealthId: %u", __func__, sxId);
-    }
-    if (0 != sx.FromRaw(&sxi.addrRaw[0], sxi.addrRaw.size())) {
-        return werror("%s: FromRaw failed for stealthId: %u", __func__, sxId);
-    }
-
-    return true;
-}
-
-bool CHDWallet::GetStealthLinked(CHDWalletDB *pwdb, const CKeyID &idK, CStealthAddress &sx) const
-{
-    assert(pwdb);
-    AssertLockHeld(cs_wallet);
-
-    uint32_t sxId;
-    if (!pwdb->ReadStealthAddressLink(idK, sxId)) {
-        return false;
-    }
-    CStealthAddressIndexed sxi;
-    if (!pwdb->ReadStealthAddressIndex(sxId, sxi)) {
-        return false;
-    }
-    if (sxi.addrRaw.size() < MIN_STEALTH_RAW_SIZE) {
-        return werror("%s: Incorrect size for stealthId: %u", __func__, sxId);
-    }
-    if (0 != sx.FromRaw(&sxi.addrRaw[0], sxi.addrRaw.size())) {
-        return werror("%s: FromRaw failed for stealthId: %u", __func__, sxId);
-    }
-
-    return true;
-}
-
-bool CHDWallet::GetStealthLinked(const CKeyID &idK, CStealthAddress &sx) const
-{
-    LOCK(cs_wallet);
-    CHDWalletDB wdb(*m_database);
-
-    return GetStealthLinked(&wdb, idK, sx);
-}
-
-bool CHDWallet::GetStealthSecret(const CStealthAddress &sx, CKey &key_out) const
-{
-    if (sx.scan_pubkey.size() != 33) {
-        return false;
-    }
-    for (auto mi = mapExtAccounts.cbegin(); mi != mapExtAccounts.cend(); ++mi) {
-        CExtKeyAccount *ea = mi->second;
-        for (auto it = ea->mapStealthKeys.cbegin(); it != ea->mapStealthKeys.cend(); ++it) {
-            const CEKAStealthKey &aks = it->second;
-            if (aks.pkScan.size() == 33 &&
-                memcmp(aks.pkScan.data(), sx.scan_pubkey.data(), 33) == 0) {
-                key_out = aks.skScan;
-                return true;
-            }
-        }
-    }
-    for (auto it = stealthAddresses.cbegin(); it != stealthAddresses.cend(); ++it) {
-        if (it->scan_pubkey.size() == 33 &&
-            memcmp(it->scan_pubkey.data(), sx.scan_pubkey.data(), 33) == 0) {
-            key_out = it->scan_secret;
-            return true;
-        }
-    }
-    return false;
-}
-
-bool CHDWallet::ProcessLockedStealthOutputs()
-{
-    LogPrint(BCLog::HDWALLET, "%s %s\n", GetDisplayName(), __func__);
-    AssertLockHeld(cs_wallet);
-
-    CHDWalletDB wdb(*m_database);
-
-    if (!wdb.TxnBegin()) {
-        return werror("%s: TxnBegin failed.", __func__);
-    }
-
-    Dbc *pcursor;
-    if (!(pcursor = wdb.GetTxnCursor())) {
-        return werror("%s: Cannot create DB cursor.", __func__);
-    }
-
-    DataStream ssKey{};
-    DataStream ssValue{};
-
-    CPubKey pk;
-
-    std::string strType;
-    CKeyID idk;
-    CStealthKeyMetadata sxKeyMeta;
-
-    size_t nProcessed = 0; // incl any failed attempts
-    size_t nExpanded = 0;
-    unsigned int fFlags = DB_SET_RANGE;
-
-    ssKey << DBKeys::PART_SXKEYMETADATA;
-    while (wdb.ReadAtCursor(pcursor, ssKey, ssValue, fFlags) == 0) {
-        fFlags = DB_NEXT;
-        ssKey >> strType;
-        if (strType != DBKeys::PART_SXKEYMETADATA) {
-            break;
-        }
-
-        nProcessed++;
-
-        ssKey >> idk;
-        ssValue >> sxKeyMeta;
-
-        if (!GetPubKey(idk, pk)) {
-            WalletLogPrintf("%s Error: GetPubKey failed %s.\n", __func__, EncodeDestination(PKHash(idk)));
-            continue;
-        }
-
-        CStealthAddress sxFind;
-        sxFind.SetScanPubKey(sxKeyMeta.pkScan);
-
-        std::set<CStealthAddress>::iterator si = stealthAddresses.find(sxFind);
-        if (si == stealthAddresses.end()) {
-            WalletLogPrintf("%s Error: No stealth key found to add secret for %s.\n", __func__, EncodeDestination(PKHash(idk)));
-            continue;
-        }
-
-        if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-            WalletLogPrintf("Expanding secret for %s\n", EncodeDestination(PKHash(idk)));
-        }
-
-        CKey sSpendR, sSpend;
-
-        if (!GetKey(si->spend_secret_id, sSpend)) {
-            WalletLogPrintf("%s Error: Stealth address has no spend_secret_id key for %s\n", __func__, EncodeDestination(PKHash(idk)));
-            continue;
-        }
-
-        if (si->scan_secret.size() != EC_SECRET_SIZE) {
-            WalletLogPrintf("%s Error: Stealth address has no scan_secret key for %s\n", __func__, EncodeDestination(PKHash(idk)));
-            continue;
-        }
-
-        if (sxKeyMeta.pkEphem.size() != EC_COMPRESSED_SIZE) {
-            WalletLogPrintf("%s Error: Incorrect Ephemeral point size (%d) for %s\n", __func__, sxKeyMeta.pkEphem.size(), EncodeDestination(PKHash(idk)));
-            continue;
-        }
-
-        ec_point pkEphem;
-        pkEphem.resize(EC_COMPRESSED_SIZE);
-        memcpy(&pkEphem[0], sxKeyMeta.pkEphem.begin(), sxKeyMeta.pkEphem.size());
-
-        if (StealthSecretSpend(si->scan_secret, pkEphem, sSpend, sSpendR) != 0) {
-            WalletLogPrintf("%s Error: StealthSecretSpend() failed for %s\n", __func__, EncodeDestination(PKHash(idk)));
-            continue;
-        }
-
-        if (!sSpendR.IsValid()) {
-            WalletLogPrintf("%s Error: Reconstructed key is invalid for %s\n", __func__, EncodeDestination(PKHash(idk)));
-            continue;
-        }
-
-        CPubKey cpkT = sSpendR.GetPubKey();
-        if (cpkT != pk) {
-            WalletLogPrintf("%s: Error: Generated secret does not match.\n", __func__);
-            if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-                LogPrintf("cpkT   %s\n", HexStr(cpkT));
-                LogPrintf("pubKey %s\n", HexStr(pk));
-            }
-            continue;
-        }
-
-        if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-            WalletLogPrintf("%s: Adding secret to key %s.\n", __func__, EncodeDestination(PKHash(idk)));
-        }
-
-
-        WalletBatch *batch = &wdb;
-        auto spk_man = GetLegacyScriptPubKeyMan();
-        if (spk_man) {
-            LOCK(spk_man->cs_KeyStore);
-            if (!spk_man->AddKeyPubKeyWithDB(*batch, sSpendR, pk)) {
-                WalletLogPrintf("%s: Error: AddKeyPubKey failed.\n", __func__);
-                continue;
-            }
-        } else {
-            WalletLogPrintf("%s: Error: GetLegacyScriptPubKeyMan failed.\n", __func__);
-            continue;
-        }
-
-        nExpanded++;
-
-        int rv = pcursor->del(0);
-        if (rv != 0) {
-            WalletLogPrintf("%s: Error: EraseStealthKeyMeta failed for %s, %d\n", __func__, EncodeDestination(PKHash(idk)), rv);
-        }
-    }
-
-    pcursor->close();
-
-    wdb.TxnCommit();
-
-    LogPrint(BCLog::HDWALLET, "%s: Expanded %u/%u key%s.\n", __func__, nExpanded, nProcessed, nProcessed == 1 ? "" : "s");
-
-    return true;
 }
 
 bool CHDWallet::ProcessLockedBlindedOutputs()
@@ -9827,438 +8353,6 @@ bool CHDWallet::CountRecords(const std::string sPrefix, int64_t &rv)
     return true;
 }
 
-inline bool MatchPrefix(uint32_t nAddrBits, uint32_t addrPrefix, uint32_t outputPrefix, bool fHavePrefix)
-{
-    if (nAddrBits < 1) { // addresses without prefixes scan all incoming stealth outputs
-        return true;
-    }
-    if (!fHavePrefix) { // don't check when address has a prefix and no prefix on output
-        return false;
-    }
-
-    uint32_t mask = SetStealthMask(nAddrBits);
-
-    return (addrPrefix & mask) == (outputPrefix & mask);
-}
-
-void CHDWallet::ProcessStealthLookahead(CExtKeyAccount *ea, const CEKAStealthKey &aks, bool v2)
-{
-    auto &use_set = v2 ? ea->setLookAheadStealthV2 : ea->setLookAheadStealth;
-    size_t rescan_stealth_lookahead = v2 ? m_rescan_stealth_v2_lookahead : m_rescan_stealth_v1_lookahead;
-
-    auto it = use_set.find(&aks);
-    if (it != use_set.end()) {
-        const CEKAStealthKey *psx = *it;
-        CHDWalletDB wdb(*m_database);
-        if (!wdb.TxnBegin()) {
-            WalletLogPrintf("%s TxnBegin failed.\n", __func__);
-            return;
-        }
-
-        uint32_t greatestScanKey = 0;
-        uint32_t greatestSpendKey = 0;
-        for (auto itd = use_set.begin(); itd != use_set.end();) {
-            const CEKAStealthKey *psx_test = *itd;
-            if (psx_test->nScanKey > greatestScanKey) {
-                greatestScanKey = psx_test->nScanKey;
-            }
-            if (psx_test->akSpend.nKey > greatestSpendKey) {
-                greatestSpendKey = psx_test->akSpend.nKey;
-            }
-            if (psx_test->nScanKey <= psx->nScanKey) {
-                CStealthAddress sxAddr;
-                if (0 != psx_test->SetSxAddr(sxAddr)) {
-                    WalletLogPrintf("%s: Warning SetSxAddr failed.\n", __func__);
-                }
-                WalletLogPrintf("Promoting stealth address %s from lookahead.\n", sxAddr.ToString());
-
-                if (0 != SaveStealthAddress(&wdb, ea, *psx_test, v2)) {
-                    WalletLogPrintf("%s: Warning SaveStealthAddress failed.\n", __func__);
-                }
-                itd = use_set.erase(itd);
-            } else {
-                itd++;
-            }
-        }
-
-        if (!wdb.TxnCommit()) {
-            WalletLogPrintf("%s TxnCommit failed.\n", __func__);
-            return;
-        }
-
-        uint32_t nScanKey = WithoutHardenedBit(greatestScanKey);
-        uint32_t nSpendKey = WithoutHardenedBit(greatestSpendKey);
-
-        if (v2) {
-            nScanKey += 1;
-            nSpendKey += 1;
-        } else {
-            nScanKey = nSpendKey + 1;  // Step over spend key
-        }
-        size_t num_loops = 0;
-        while (use_set.size() < rescan_stealth_lookahead) {
-            CEKAStealthKey akStealth;
-            if (v2) {
-                if (0 != NewStealthKeyV2FromAccount(nullptr, idDefaultAccount, "", akStealth, 0, nullptr, true, &nScanKey, &nSpendKey)) {
-                    WalletLogPrintf("%s NewStealthKeyV2FromAccount failed.\n", __func__);
-                    return;
-                }
-                nScanKey += 1;
-                nSpendKey += 1;
-            } else {
-                if (0 != NewStealthKeyFromAccount(nullptr, idDefaultAccount, "", akStealth, 0, nullptr, false, &nScanKey)) {
-                    WalletLogPrintf("%s NewStealthKeyFromAccount failed.\n", __func__);
-                    return;
-                }
-                nScanKey += 1;
-            }
-            if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-                CStealthAddress sxAddr;
-                if (0 == akStealth.SetSxAddr(sxAddr)) {
-                    WalletLogPrintf("Adding stealth address %s to lookahead.\n", sxAddr.ToString());
-                }
-            }
-
-            if (++num_loops > rescan_stealth_lookahead) {
-                WalletLogPrintf("%s Loop stuck.\n", __func__);
-                return;
-            }
-        }
-    }
-}
-
-bool CHDWallet::ProcessStealthOutput(const CTxDestination &address,
-    std::vector<uint8_t> &vchEphemPK, uint32_t prefix, bool fHavePrefix, CKey &sShared, bool fNeedShared)
-{
-    LOCK(cs_wallet);
-    ec_point pkExtracted;
-    CKey sSpend;
-
-    CKeyID ckidMatch = ToKeyID(std::get<PKHash>(address));
-    if (HaveKey(ckidMatch)) {
-        CStealthAddress sx;
-        if (fNeedShared &&
-            GetStealthLinked(ckidMatch, sx) &&
-            GetStealthAddressScanKey(sx)) {
-            if (StealthShared(sx.scan_secret, vchEphemPK, sShared) != 0) {
-                WalletLogPrintf("%s: StealthShared failed.\n", __func__);
-                //continue;
-            }
-        }
-        return true;
-    }
-
-    std::set<CStealthAddress>::iterator it;
-    for (it = stealthAddresses.begin(); it != stealthAddresses.end(); ++it) {
-        if (!MatchPrefix(it->prefix.number_bits, it->prefix.bitfield, prefix, fHavePrefix)) {
-            continue;
-        }
-
-        if (!it->scan_secret.IsValid()) {
-            continue; // stealth address is not owned
-        }
-
-        if (StealthSecret(it->scan_secret, vchEphemPK, it->spend_pubkey, sShared, pkExtracted) != 0) {
-            WalletLogPrintf("%s: StealthSecret failed.\n", __func__);
-            continue;
-        }
-
-        CPubKey pkE(pkExtracted);
-        if (!pkE.IsValid()) {
-            continue;
-        }
-
-        CKeyID idExtracted = pkE.GetID();
-        if (ckidMatch != idExtracted) {
-            continue;
-        }
-
-        if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-            WalletLogPrintf("Found stealth txn to address %s\n", it->Encoded());
-        }
-
-        CStealthAddressIndexed sxi;
-        it->ToRaw(sxi.addrRaw);
-        uint32_t sxId;
-        if (!UpdateStealthAddressIndex(ckidMatch, sxi, sxId)) {
-            return werror("%s: UpdateStealthAddressIndex failed.\n", __func__);
-        }
-
-        if (!HaveKey(it->spend_secret_id)) {
-            const auto script = GetScriptForDestination(address);
-            const auto pk_script = GetScriptForRawPubKey(pkE);  // LegacyScriptPubKeyMan::AddWatchOnlyInMem needs a pubkey to affect mapWatchKeys
-            auto spk_man = GetLegacyScriptPubKeyMan();
-            if (spk_man) {
-                LOCK(spk_man->cs_KeyStore);
-                spk_man->AddWatchOnly(script, 0 /* nCreateTime */);
-                spk_man->AddWatchOnly(pk_script, 0 /* nCreateTime */);
-            }
-            nFoundStealth++;
-            return true;
-        }
-
-        if (IsLocked()) {
-            if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-                WalletLogPrintf("Wallet locked, adding key without secret.\n");
-            }
-
-            // Add key without secret
-            std::vector<uint8_t> vchEmpty;
-            auto spk_man = GetLegacyScriptPubKeyMan();
-            if (spk_man) {
-                spk_man->AddCryptedKey(pkE, vchEmpty);
-            }
-
-            CPubKey cpkEphem(vchEphemPK);
-            CPubKey cpkScan(it->scan_pubkey);
-            CStealthKeyMetadata lockedSkMeta(cpkEphem, cpkScan);
-
-            if (!CHDWalletDB(*m_database).WriteStealthKeyMeta(idExtracted, lockedSkMeta)) {
-                WalletLogPrintf("WriteStealthKeyMeta failed for %s.\n", EncodeDestination(PKHash(idExtracted)));
-            }
-
-            nFoundStealth++;
-            return true;
-        }
-
-        if (!GetKey(it->spend_secret_id, sSpend)) {
-            // silently fail?
-            if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-                WalletLogPrintf("GetKey() stealth spend failed.\n");
-            }
-            continue;
-        }
-
-        CKey sSpendR;
-        if (StealthSharedToSecretSpend(sShared, sSpend, sSpendR) != 0) {
-            WalletLogPrintf("%s: StealthSharedToSecretSpend() failed.\n", __func__);
-            continue;
-        }
-
-        CPubKey pkT = sSpendR.GetPubKey();
-        if (!pkT.IsValid()) {
-            WalletLogPrintf("%s: pkT is invalid.\n", __func__);
-            continue;
-        }
-
-        CKeyID keyID = pkT.GetID();
-        if (keyID != ckidMatch) {
-            WalletLogPrintf("%s: Spend key mismatch!\n", __func__);
-            continue;
-        }
-
-        if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-            WalletLogPrintf("%s: Adding key %s.\n", __func__, EncodeDestination(PKHash(keyID)));
-        }
-
-        auto spk_man = GetLegacyScriptPubKeyMan();
-        if (spk_man) {
-            LOCK(spk_man->cs_KeyStore);
-            if (!spk_man->AddKeyPubKey(sSpendR, pkT)) {
-                WalletLogPrintf("%s: AddKeyPubKey failed.\n", __func__);
-                continue;
-            }
-        } else {
-            WalletLogPrintf("%s: GetLegacyScriptPubKeyMan failed.\n", __func__);
-        }
-
-        nFoundStealth++;
-        return true;
-    }
-
-    // ext account stealth keys
-    for (auto mi = mapExtAccounts.cbegin(); mi != mapExtAccounts.cend(); ++mi) {
-        CExtKeyAccount *ea = mi->second;
-
-        for (auto it = ea->mapStealthKeys.cbegin(); it != ea->mapStealthKeys.cend(); ++it) {
-            const CEKAStealthKey &aks = it->second;
-
-            if (!MatchPrefix(aks.nPrefixBits, aks.nPrefix, prefix, fHavePrefix)) {
-                continue;
-            }
-            if (!aks.skScan.IsValid()) {
-                continue;
-            }
-            if (StealthSecret(aks.skScan, vchEphemPK, aks.pkSpend, sShared, pkExtracted) != 0) {
-                WalletLogPrintf("%s: StealthSecret failed.\n", __func__);
-                continue;
-            }
-            CPubKey pkE(pkExtracted);
-            if (!pkE.IsValid()) {
-                continue;
-            }
-            CKeyID idExtracted = pkE.GetID();
-            if (ckidMatch != idExtracted) {
-                continue;
-            }
-
-            if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-                WalletLogPrintf("Found stealth txn to address %s\n", aks.ToStealthAddress());
-
-                // Check key if not locked
-                if (!IsLocked() && !(ea->nFlags & EAF_HARDWARE_DEVICE)) {
-                    CKey kTest;
-                    if (0 != ea->ExpandStealthChildKey(&aks, sShared, kTest)) {
-                        WalletLogPrintf("%s: Error: ExpandStealthChildKey failed! %s.\n", __func__, aks.ToStealthAddress());
-                        continue;
-                    }
-
-                    CKeyID kTestId = kTest.GetPubKey().GetID();
-                    if (kTestId != ckidMatch) {
-                        WalletLogPrintf("%s: Error: Spend key mismatch!\n", __func__);
-                        continue;
-                    }
-                    WalletLogPrintf("Debug: ExpandStealthChildKey matches! %s, %s.\n", aks.ToStealthAddress(), EncodeDestination(PKHash(kTestId)));
-                }
-            }
-
-            // Don't need to extract key now, wallet may be locked
-            CKeyID idStealthKey = aks.GetID();
-            CEKASCKey kNew(idStealthKey, sShared);
-            if (0 != ExtKeySaveKey(ea, ckidMatch, kNew)) {
-                WalletLogPrintf("%s: Error: ExtKeySaveKey failed!\n", __func__);
-                continue;
-            }
-
-            CStealthAddressIndexed sxi;
-            aks.ToRaw(sxi.addrRaw);
-            uint32_t sxId;
-            if (!UpdateStealthAddressIndex(ckidMatch, sxi, sxId)) {
-                return werror("%s: UpdateStealthAddressIndex failed.\n", __func__);
-            }
-
-            ProcessStealthLookahead(ea, aks, false);
-            ProcessStealthLookahead(ea, aks, true);
-            return true;
-        }
-    }
-
-    return false;
-}
-
-int CHDWallet::CheckForStealthAndNarration(const CTxOutBase *pb, const CTxOutData *pdata, std::string &sNarr)
-{
-    // Returns: -1 error, 0 nothing found, 1 narration, 2 stealth
-
-    CKey sShared;
-    std::vector<uint8_t> vchEphemPK;
-    const std::vector<uint8_t> &vData = pdata->vData;
-
-    if (vData.size() < 1) {
-        return -1;
-    }
-
-    if (vData[0] == DO_NARR_PLAIN) {
-        if (vData.size() < 2) {
-            return -1; // error
-        }
-        sNarr = std::string(vData.begin() + 1, vData.end());
-        return 1;
-    }
-
-    if (vData[0] == DO_STEALTH) {
-        if (vData.size() < 34 ||
-            !pb->IsStandardOutput()) {
-            return -1; // error
-        }
-
-        vchEphemPK.resize(33);
-        memcpy(&vchEphemPK[0], &vData[1], 33);
-
-        uint32_t prefix = 0;
-        bool fHavePrefix = ExtractStealthPrefix(vData, prefix, 34);
-
-        const CTxOutStandard *so = (CTxOutStandard*)pb;
-        CTxDestination address;
-        if (!ExtractDestination(so->scriptPubKey, address) ||
-            address.index() != DI::_PKHash) {
-            //WalletLogPrintf("%s: ExtractDestination failed.\n",  __func__);
-            return -1;
-        }
-
-        if (!ProcessStealthOutput(address, vchEphemPK, prefix, fHavePrefix, sShared, true)) {
-            // TODO: check all other outputs?
-            return 0;
-        }
-
-        int nNarrOffset = -1;
-        if (vData.size() > 40 && vData[39] == DO_NARR_CRYPT) {
-            nNarrOffset = 40;
-        } else
-        if (vData.size() > 35 && vData[34] == DO_NARR_CRYPT) {
-            nNarrOffset = 35;
-        }
-
-        if (nNarrOffset > -1) {
-            size_t lenNarr = vData.size() - nNarrOffset;
-            if (lenNarr < 1 || lenNarr > 32) { // min block size 8?
-                WalletLogPrintf("%s: Invalid narration data length: %d\n", __func__, lenNarr);
-                return 2; // still found
-            }
-
-            NarrationCrypter crypter;
-            crypter.SetKey(UCharCast(sShared.begin()), &vchEphemPK[0]);
-
-            std::vector<uint8_t> vchNarr;
-            if (!crypter.Decrypt(&vData[nNarrOffset], lenNarr, vchNarr)) {
-                WalletLogPrintf("%s: Decrypt narration failed.\n", __func__);
-                return 2; // still found
-            }
-            sNarr = std::string(vchNarr.begin(), vchNarr.end());
-        }
-
-        return 2;
-    }
-
-    if (vData[0] == DO_FUND_MSG) {
-        return 0;
-    }
-
-    WalletLogPrintf("%s: Unknown data output type %d.\n",  __func__, vData[0]);
-    return -1;
-}
-
-void CHDWallet::FindStealthTransactions(const CTransaction &tx, mapValue_t &mapNarr)
-{
-    if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-        WalletLogPrintf("%s: tx: %s.\n", __func__, tx.GetHash().GetHex());
-    }
-
-    mapNarr.clear();
-
-    LOCK(cs_wallet);
-
-    // A data output always applies to the preceding output
-    int32_t nOutputId = -1;
-    for (const auto &txout : tx.vpout) {
-        nOutputId++;
-        if (txout->nVersion != OUTPUT_DATA) {
-            continue;
-        }
-
-        CTxOutData *txd = (CTxOutData*) txout.get();
-
-        if (nOutputId < 1) {
-            if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) { // this is normal for CT / RCT txns
-                WalletLogPrintf("%s: Ignoring data output in pos 0, tx: %s.\n", __func__, tx.GetHash().GetHex());
-            }
-            continue;
-        }
-
-        std::string sNarr;
-        if (CheckForStealthAndNarration(tx.vpout[nOutputId-1].get(), txd, sNarr) < 0) {
-            WalletLogPrintf("%s: txn %s, malformed data output %d.\n",  __func__, tx.GetHash().ToString(), nOutputId);
-        }
-
-        if (sNarr.length() > 0) {
-            std::string sKey = strprintf("n%d", nOutputId-1);
-            mapNarr[sKey] = sNarr;
-        }
-    }
-
-    return;
-}
-
 bool CHDWallet::ScanForOwnedOutputs(const CTransaction &tx, size_t &nCT, size_t &nRingCT, mapValue_t &mapNarr)
 {
     AssertLockHeld(cs_wallet);
@@ -10266,86 +8360,17 @@ bool CHDWallet::ScanForOwnedOutputs(const CTransaction &tx, size_t &nCT, size_t 
     bool fIsMine = false;
     mapNarr.clear();
 
-    int32_t nOutputId = -1;
     for (const auto &txout : tx.vpout) {
-        nOutputId++;
-        if (txout->IsType(OUTPUT_CT)) {
-            nCT++;
-            const CTxOutCT *ctout = (CTxOutCT*) txout.get();
+        if (!txout->IsType(OUTPUT_STANDARD)) {
+            continue;
+        }
 
-            CTxDestination address;
-            if (!ExtractDestination(ctout->scriptPubKey, address)) {
-                //WalletLogPrintf("%s: ExtractDestination failed.\n", __func__);
-                continue;
-            }
-            if (IsMine(address)) {
-                fIsMine = true;
-            }
+        if (txout->GetValue() < m_min_owned_value) {
+            continue;
+        }
 
-            if (address.index() != DI::_PKHash) {
-                continue;
-            }
-
-            if (ctout->vData.size() < 33) {
-                continue;
-            }
-
-            // Uncover stealth
-            uint32_t prefix = 0;
-            bool fHavePrefix = ExtractStealthPrefix(ctout->vData, prefix);
-
-            CKey sShared;
-            std::vector<uint8_t> vchEphemPK;
-            vchEphemPK.resize(33);
-            memcpy(&vchEphemPK[0], &ctout->vData[0], 33);
-
-            if (ProcessStealthOutput(address, vchEphemPK, prefix, fHavePrefix, sShared)) {
-                fIsMine = true;
-            }
-        } else
-        if (txout->IsType(OUTPUT_RINGCT)) {
-            nRingCT++;
-            const CTxOutRingCT *rctout = (CTxOutRingCT*) txout.get();
-
-            CKeyID idk = rctout->pk.GetID();
-            if (rctout->vData.size() < 33) {
-                continue;
-            }
-
-            // Uncover stealth
-            uint32_t prefix = 0;
-            bool fHavePrefix = ExtractStealthPrefix(rctout->vData, prefix);
-
-            CKey sShared;
-            std::vector<uint8_t> vchEphemPK;
-            vchEphemPK.resize(33);
-            memcpy(&vchEphemPK[0], &rctout->vData[0], 33);
-
-            if (ProcessStealthOutput(PKHash(idk), vchEphemPK, prefix, fHavePrefix, sShared)) {
-                fIsMine = true;
-            }
-        } else
-        if (txout->IsType(OUTPUT_STANDARD)) {
-            if (nOutputId < (int)tx.vpout.size()-1 &&
-                tx.vpout[nOutputId+1]->IsType(OUTPUT_DATA)) {
-                CTxOutData *txd = (CTxOutData*) tx.vpout[nOutputId+1].get();
-
-                std::string sNarr;
-                if (CheckForStealthAndNarration(txout.get(), txd, sNarr) < 0) {
-                    WalletLogPrintf("%s: txn %s, malformed data output %d.\n",  __func__, tx.GetHash().ToString(), nOutputId);
-                }
-
-                if (sNarr.length() > 0) {
-                    std::string sKey = strprintf("n%d", nOutputId);
-                    mapNarr[sKey] = sNarr;
-                }
-            }
-            if (txout->GetValue() < m_min_owned_value) {
-                continue;
-            }
-            if (IsMine(txout.get())) {
-                fIsMine = true;
-            }
+        if (IsMine(txout.get())) {
+            fIsMine = true;
         }
     }
 
@@ -10725,23 +8750,12 @@ int CHDWallet::OwnStandardOut(const CTxOutStandard *pout, const CTxOutData *pdat
     if (pout->nValue < m_min_owned_value) {
         return 0;
     }
-    if (pdata) {
-        std::string sNarr;
-        if (CheckForStealthAndNarration((CTxOutBase*)pout, pdata, sNarr) < 0) {
-            WalletLogPrintf("%s: malformed data output %d.\n",  __func__, rout.n);
-        }
-
-        if (sNarr.length() > 0) {
-            rout.sNarration = sNarr;
-        }
-    }
 
     CKeyID idk;
     const CEKAKey *pak = nullptr;
-    const CEKASCKey *pasc = nullptr;
     CExtKeyAccount *pa = nullptr;
     bool isInvalid = false;
-    isminetype mine = IsMine(pout->scriptPubKey, idk, pak, pasc, pa, isInvalid);
+    isminetype mine = IsMine(pout->scriptPubKey, idk, pak, pa, isInvalid);
     if (!(mine & ISMINE_ALL)) {
         return 0;
     }
@@ -10791,10 +8805,9 @@ int CHDWallet::OwnBlindOut(CHDWalletDB *pwdb, const uint256 &txhash, const CTxOu
     rout.nType = OUTPUT_CT;
     CKeyID idk;
     const CEKAKey *pak = nullptr;
-    const CEKASCKey *pasc = nullptr;
     CExtKeyAccount *pa = nullptr;
     bool isInvalid = false;
-    isminetype mine = IsMine(pout->scriptPubKey, idk, pak, pasc, pa, isInvalid);
+    isminetype mine = IsMine(pout->scriptPubKey, idk, pak, pa, isInvalid);
     if (!(mine & ISMINE_ALL)) {
         return 0;
     }
@@ -10856,38 +8869,6 @@ int CHDWallet::OwnBlindOut(CHDWalletDB *pwdb, const uint256 &txhash, const CTxOu
                 0, &pout->commitment, &secp256k1_generator_const_h, nonce.begin(), nullptr, 0);
         }
 
-        // Try again with the watch_only_nonce
-        if (rewind_rv < 1) {
-            CStealthAddress sx;
-            CKey scan_secret;
-
-            if (GetStealthLinked(pwdb, idk, sx) &&
-                GetStealthSecret(sx, scan_secret)) {
-
-                // pk_tweaked = pkEphem + G * tweak
-                uint256 watch_only_nonce, tweak(uint256S("0x444"));
-                secp256k1_pubkey R;
-                if (!secp256k1_ec_pubkey_parse(secp256k1_ctx_blind, &R, pkEphem.data(), EC_COMPRESSED_SIZE)) {
-                    return werrorN(0, "%s: secp256k1_ec_pubkey_parse R failed.", __func__);
-                }
-                if (!secp256k1_ec_pubkey_tweak_add(secp256k1_ctx_blind, &R, tweak.begin())) {
-                    return werrorN(0, "%s: secp256k1_ec_pubkey_tweak_add failed.", __func__);
-                }
-
-                CPubKey pk_tweaked;
-                unsigned char pub[33];
-                size_t publen = 33;
-                secp256k1_ec_pubkey_serialize(secp256k1_ctx_blind, pub, &publen, &R, SECP256K1_EC_COMPRESSED);
-                pk_tweaked.Set(pub, pub + publen);
-
-                watch_only_nonce = scan_secret.ECDH(pk_tweaked);
-                CSHA256().Write(watch_only_nonce.begin(), 32).Finalize(watch_only_nonce.begin());
-
-                rewind_rv = secp256k1_bulletproof_rangeproof_rewind(secp256k1_ctx_blind, blind_gens,
-                    &amountOut, blindOut, pout->vRangeproof.data(), pout->vRangeproof.size(),
-                    0, &pout->commitment, &secp256k1_generator_const_h, watch_only_nonce.begin(), nullptr, 0);
-            }
-        }
         if (rewind_rv != 1) {
             return werrorN(0, "%s: secp256k1_bulletproof_rangeproof_rewind failed.", __func__);
         }
@@ -10929,11 +8910,10 @@ int CHDWallet::OwnAnonOut(CHDWalletDB *pwdb, const uint256 &txhash, const CTxOut
     CKeyID idk = pout->pk.GetID();
     CKey key;
     const CEKAKey *pak = nullptr;
-    const CEKASCKey *pasc = nullptr;
     CExtKeyAccount *pa = nullptr;
 
     rout.nType = OUTPUT_RINGCT;
-    isminetype mine = HaveKey(idk, pak, pasc, pa);
+    isminetype mine = HaveKey(idk, pak, pa);
     if (!(mine & ISMINE_ALL)) {
         return 0;
     }
@@ -10994,37 +8974,6 @@ int CHDWallet::OwnAnonOut(CHDWalletDB *pwdb, const uint256 &txhash, const CTxOut
                 0, &pout->commitment, &secp256k1_generator_const_h, nonce.begin(), nullptr, 0);
         }
 
-        // Try again with the watch_only_nonce
-        if (rewind_rv < 1) {
-            CStealthAddress sx;
-            CKey scan_secret;
-            if (GetStealthLinked(pwdb, idk, sx) &&
-                GetStealthSecret(sx, scan_secret)) {
-
-                // pk_tweaked = pkEphem + G * tweak
-                uint256 watch_only_nonce, tweak(uint256S("0x444"));
-                secp256k1_pubkey R;
-                if (!secp256k1_ec_pubkey_parse(secp256k1_ctx_blind, &R, pkEphem.data(), EC_COMPRESSED_SIZE)) {
-                    return werrorN(0, "%s: secp256k1_ec_pubkey_parse R failed.", __func__);
-                }
-                if (!secp256k1_ec_pubkey_tweak_add(secp256k1_ctx_blind, &R, tweak.begin())) {
-                    return werrorN(0, "%s: secp256k1_ec_pubkey_tweak_add failed.", __func__);
-                }
-
-                CPubKey pk_tweaked;
-                unsigned char pub[33];
-                size_t publen = 33;
-                secp256k1_ec_pubkey_serialize(secp256k1_ctx_blind, pub, &publen, &R, SECP256K1_EC_COMPRESSED);
-                pk_tweaked.Set(pub, pub + publen);
-
-                watch_only_nonce = scan_secret.ECDH(pk_tweaked);
-                CSHA256().Write(watch_only_nonce.begin(), 32).Finalize(watch_only_nonce.begin());
-
-                rewind_rv = secp256k1_bulletproof_rangeproof_rewind(secp256k1_ctx_blind, blind_gens,
-                    &amountOut, blindOut, pout->vRangeproof.data(), pout->vRangeproof.size(),
-                    0, &pout->commitment, &secp256k1_generator_const_h, watch_only_nonce.begin(), nullptr, 0);
-            }
-        }
         if (rewind_rv != 1) {
             return werrorN(0, "%s: secp256k1_bulletproof_rangeproof_rewind failed.", __func__);
         }
@@ -11047,20 +8996,6 @@ int CHDWallet::OwnAnonOut(CHDWalletDB *pwdb, const uint256 &txhash, const CTxOut
     size_t nNarr = strlen((const char*)msg);
     if (nNarr > 0) {
         rout.sNarration.assign((const char*)msg, nNarr);
-    }
-
-    if (rout.vPath.size() == 0) {
-        CStealthAddress sx;
-        if (GetStealthLinked(pwdb, idk, sx)) {
-            CStealthAddressIndexed sxi;
-            sx.ToRaw(sxi.addrRaw);
-            uint32_t sxId;
-            if (GetStealthKeyIndex(pwdb, sxi, sxId)) {
-                rout.vPath.resize(5);
-                rout.vPath[0] = ORA_STEALTH;
-                memcpy(&rout.vPath[1], &sxId, 4);
-            }
-        }
     }
 
     COutPoint op(Txid::FromUint256(txhash), rout.n);
@@ -11407,93 +9342,7 @@ bool CHDWallet::AddToRecord(CTransactionRecord &rtxIn, const CTransaction &tx, c
 
 CWallet::ScanResult CHDWallet::ScanForWalletTransactions(const uint256& start_block, int start_height, std::optional<int> max_height, const WalletRescanReserver& reserver, bool fUpdate, const bool save_progress)
 {
-    CExtKeyAccount *sea = nullptr;
-
-    if (!IsLocked()) {
-        ExtKeyAccountMap::iterator mi = mapExtAccounts.find(idDefaultAccount);
-        if (mi != mapExtAccounts.end()) {
-            sea = mi->second;
-        }
-    }
-
-    if (sea && sea->nFlags & EAF_HAVE_SECRET) {
-        LOCK(cs_wallet);
-        CEKAStealthKey akStealth;
-
-        uint32_t nChain = sea->nActiveStealth;
-        CStoredExtKey *sek = sea->GetChain(nChain);
-        if (sek) {
-            uint32_t nKey = sek->nHGenerated;
-            for (size_t k = 0; k < m_rescan_stealth_v1_lookahead; ++k) {
-                NewStealthKeyFromAccount(nullptr, idDefaultAccount, "", akStealth, 0, nullptr, false, &nKey);
-                nKey += 1;
-                if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-                    CStealthAddress sxAddr;
-                    if (0 == akStealth.SetSxAddr(sxAddr)) {
-                        WalletLogPrintf("Adding stealth address %s to lookahead.\n", sxAddr.ToString());
-                    }
-                }
-            }
-        } else {
-            WalletLogPrintf("%s: No active stealth chain found, not adding V1 stealth lookahead keys.\n", __func__);
-        }
-
-        uint32_t nScanKey = 0, nSpendKey = 0;
-        mapEKValue_t::iterator mvi = sea->mapValue.find(EKVT_STEALTH_SCAN_CHAIN);
-        if (mvi != sea->mapValue.end()) {
-            uint64_t nScanChain;
-            GetCompressedInt64(mvi->second, nScanChain);
-            CStoredExtKey *sekScan = sea->GetChain(nScanChain);
-            nScanKey = sekScan->nHGenerated;
-        }
-        mvi = sea->mapValue.find(EKVT_STEALTH_SPEND_CHAIN);
-        if (mvi != sea->mapValue.end()) {
-            uint64_t nSpendChain;
-            GetCompressedInt64(mvi->second, nSpendChain);
-            CStoredExtKey *sekSpend = sea->GetChain(nSpendChain);
-            nSpendKey = sekSpend->nHGenerated;
-        }
-
-        // May need to initialise the stealth v2 chains
-        CHDWalletDB wdb(*m_database);
-        if (!wdb.TxnBegin()) {
-            WalletLogPrintf("%s TxnBegin failed.\n", __func__);
-        } else
-        for (size_t k = 0; k < m_rescan_stealth_v2_lookahead; ++k) {
-            NewStealthKeyV2FromAccount(&wdb, idDefaultAccount, "", akStealth, 0, nullptr, true, &nScanKey, &nSpendKey);
-            nScanKey += 1;
-            nSpendKey += 1;
-            if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-                CStealthAddress sxAddr;
-                if (0 == akStealth.SetSxAddr(sxAddr)) {
-                    WalletLogPrintf("Adding v2 stealth address %s to lookahead.\n", sxAddr.Encoded(true));
-                }
-            }
-        }
-
-        if (!wdb.TxnCommit()) {
-            WalletLogPrintf("%s TxnCommit failed.\n", __func__);
-        }
-    } else {
-        WalletLogPrintf("%s: %s, not adding stealth lookahead keys.\n", __func__,
-                        IsLocked() ? "Wallet is locked" : sea ? "Default account has no private key" : "Default account not found");
-    }
-
-    ScanResult rv = CWallet::ScanForWalletTransactions(start_block, start_height, max_height, reserver, fUpdate, save_progress);
-
-    // Remove lookahead keys
-    if (sea) {
-        for (const auto &lookahead : sea->setLookAheadStealth) {
-            sea->mapStealthKeys.erase(lookahead->GetID());
-        }
-        for (const auto &lookahead : sea->setLookAheadStealthV2) {
-            sea->mapStealthKeys.erase(lookahead->GetID());
-        }
-        sea->setLookAheadStealth.clear();
-        sea->setLookAheadStealthV2.clear();
-    }
-
-    return rv;
+    return CWallet::ScanForWalletTransactions(start_block, start_height, max_height, reserver, fUpdate, save_progress);
 }
 
 std::vector<uint256> CHDWallet::ResendRecordTransactionsBefore(int64_t nTime)
@@ -12381,19 +10230,6 @@ bool CHDWallet::GetAddressFromOutputRecord(const uint256 &txhash, const COutputR
     if (ExtractDestination(pout->scriptPubKey, address)) {
         return true;
     }
-    if (pout->vPath.size() > 0 && pout->vPath[0] == ORA_STEALTH) {
-        if (pout->vPath.size() < 5) {
-            WalletLogPrintf("%s: Warning, malformed vPath.\n", __func__);
-        } else {
-            uint32_t sidx;
-            memcpy(&sidx, &pout->vPath[1], 4);
-            CStealthAddress sx;
-            if (GetStealthByIndex(sidx, sx)) {
-                address = sx;
-            }
-        }
-        return true;
-    }
 
     // If an address can't be found for an RCT output, use the address of the output pubkey.
     if (pout->nType == OUTPUT_RINGCT) {
@@ -13233,26 +11069,6 @@ bool CHDWallet::GetScriptForDest(CScript &script, const CTxDestination &dest, bo
 {
     LOCK(cs_wallet);
 
-    if (dest.index() == DI::_CStealthAddress) {
-        if (!vData) {
-            return werror("%s: StealthAddress, vData is null .", __func__);
-        }
-
-        CStealthAddress sx = std::get<CStealthAddress>(dest);
-        std::vector<CTempRecipient> vecSend;
-        std::string strError;
-        CTempRecipient r;
-        r.nType = OUTPUT_STANDARD;
-        r.address = sx;
-        vecSend.push_back(r);
-
-        if (0 != ExpandTempRecipients(vecSend, nullptr, strError) || vecSend.size() != 2) {
-            return werror("%s: ExpandTempRecipients failed, %s.", __func__, strError);
-        }
-
-        script = vecSend[0].scriptPubKey;
-        *vData = vecSend[1].vData;
-    } else
     if (dest.index() == DI::_CExtPubKey) {
         CTxDestination dest_nc = dest;
         CExtKeyPair ek = CExtKeyPair(std::get<CExtPubKey>(dest_nc));
@@ -13265,7 +11081,6 @@ bool CHDWallet::GetScriptForDest(CScript &script, const CTxDestination &dest, bo
         if (last_key) {
             *last_key = nChildKey;
         }
-
         nChildKey++;
         if (fUpdate) {
             ExtKeyUpdateLooseKey(ek, nChildKey, false);
@@ -14135,14 +11950,8 @@ int LoopExtAccountsInDB(CHDWallet *pwallet, bool fInactive, LoopExtKeyCallback &
 
 void SetCTOutVData(std::vector<uint8_t> &vData, CPubKey &pkEphem, const CTempRecipient &r)
 {
-    vData.resize((r.nStealthPrefix > 0 ? 38 : 33));
-
+    vData.resize(33);
     memcpy(&vData[0], pkEphem.begin(), 33);
-    if (r.nStealthPrefix > 0) {
-        vData[33] = DO_STEALTH_PREFIX;
-        uint32_t tmp = htole32_internal(r.nStealthPrefix);
-        memcpy(&vData[34], &tmp, 4);
-    }
 }
 
 int CreateOutput(OUTPUT_PTR<CTxOutBase> &txbout, CTempRecipient &r, std::string &sError)

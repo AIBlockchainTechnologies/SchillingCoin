@@ -136,6 +136,8 @@ BasicTestingSetup::BasicTestingSetup(const std::string& chainName, const std::ve
       m_args{},
       m_dash_dbs_in_memory{dash_dbs_in_memory}
 {
+    m_node.shutdown_signal = &m_interrupt;
+    m_node.shutdown_request = [this]{ return m_interrupt(); };
     m_node.args = &gArgs;
     std::vector<const char*> arguments = Cat(
         {
@@ -384,7 +386,7 @@ TestingSetup::TestingSetup(
     // WalletInit::Construct()-like logic needed for wallet tests that run on
     // TestingSetup and its children (e.g. TestChain100Setup) instead of
     // WalletTestingSetup
-    auto wallet_loader = interfaces::MakeWalletLoader(*m_node.chain, *m_node.args);
+    auto wallet_loader = interfaces::MakeWalletLoader(*m_node.chain, *m_node.args, m_node);
     m_node.wallet_loader = wallet_loader.get();
     m_node.chain_clients.emplace_back(std::move(wallet_loader));
 #endif // ENABLE_WALLET

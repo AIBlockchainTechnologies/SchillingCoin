@@ -21,6 +21,7 @@
 #include <scheduler.h>
 #include <stats/client.h>
 #include <txmempool.h>
+#include <util/log.h>
 #include <util/std23.h>
 #include <util/thread.h>
 #include <util/time.h>
@@ -164,7 +165,7 @@ MessageProcessingResult ChainlockHandler::ProcessNewChainLock(const NodeId from,
         return llmq::SelectQuorumForSigningStartBlock(m_chainman.ActiveChain(), clsig.getHeight()));
     if (const auto ret = chainlock::VerifyChainLock(Params().GetConsensus(), qman, clsig, pindex_start);
         ret != llmq::VerifyRecSigStatus::Valid) {
-        LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- invalid CLSIG (%s), status=%d peer=%d\n", __func__,
+        LogDebug(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- invalid CLSIG (%s), status=%d peer=%d\n", __func__,
                  clsig.ToString(), std23::to_underlying(ret), from);
         if (from != -1) {
             return MisbehavingError{10};
@@ -185,7 +186,7 @@ MessageProcessingResult ChainlockHandler::ProcessNewChainLock(const NodeId from,
             },
             std::chrono::seconds{0});
 
-        LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- processed new CLSIG (%s), peer=%d\n", __func__,
+        LogDebug(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- processed new CLSIG (%s), peer=%d\n", __func__,
                  clsig.ToString(), from);
     }
 
@@ -302,7 +303,7 @@ void ChainlockHandler::EnforceBestChainLock()
     // Go backwards through the chain referenced by clsig until we find a block that is part of the main chain.
     // For each of these blocks, check if there are children that are NOT part of the chain referenced by clsig
     // and mark all of them as conflicting.
-    LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- enforcing block %s via CLSIG (%s)\n", __func__,
+    LogDebug(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- enforcing block %s via CLSIG (%s)\n", __func__,
              currentBestChainLockBlockIndex->GetBlockHash().ToString(), clsig.ToString());
     m_chainman.ActiveChainstate().EnforceBlock(dummy_state, currentBestChainLockBlockIndex);
 
@@ -311,7 +312,7 @@ void ChainlockHandler::EnforceBestChainLock()
                                                      currentBestChainLockBlockIndex->nHeight)) !=
         currentBestChainLockBlockIndex) {
         if (!m_chainman.ActiveChainstate().ActivateBestChain(dummy_state)) {
-            LogPrintf("ChainlockHandler::%s -- ActivateBestChain failed: %s\n", __func__, dummy_state.ToString());
+            LogError("ChainlockHandler::%s -- ActivateBestChain failed: %s\n", __func__, dummy_state.ToString());
             return;
         }
         LOCK(::cs_main);

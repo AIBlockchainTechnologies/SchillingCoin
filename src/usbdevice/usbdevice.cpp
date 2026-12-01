@@ -220,47 +220,26 @@ bool DeviceSignatureCreator::CreateSig(const SigningProvider &provider, std::vec
         const CHDWallet *pw = dynamic_cast<const CHDWallet*>(&pkm->m_storage);
         if (pw) {
             const CEKAKey *pak = nullptr;
-            const CEKASCKey *pasc = nullptr;
             CExtKeyAccount *pa = nullptr;
             {
                 LOCK(pw->cs_wallet);
-                if (!pw->HaveKey(keyid, pak, pasc, pa) || !pa) {
+                if (!pw->HaveKey(keyid, pak, pa) || !pa || !pak) {
                     return false;
                 }
             }
 
             std::vector<uint32_t> vPath;
-            std::vector<uint8_t> vSharedSecret;
-            if (pak) {
+            {
                 LOCK(pw->cs_wallet);
                 if (!pw->GetFullChainPath(pa, pak->nParent, vPath)) {
                     LogError("%s: GetFullAccountPath failed.", __func__);
                     return false;
                 }
-
-                vPath.push_back(pak->nKey);
-            } else
-            if (pasc) {
-                AccStealthKeyMap::const_iterator miSk = pa->mapStealthKeys.find(pasc->idStealthKey);
-                if (miSk == pa->mapStealthKeys.end()) {
-                    LogError("%s: CEKASCKey Stealth key not found.", __func__);
-                    return false;
-                }
-                {
-                    LOCK(pw->cs_wallet);
-                    if (!pw->GetFullChainPath(pa, miSk->second.akSpend.nParent, vPath)) {
-                        LogError("%s: GetFullAccountPath failed.", __func__);
-                        return false;
-                    }
-                }
-
-                vPath.push_back(miSk->second.akSpend.nKey);
-                vSharedSecret.resize(32);
-                memcpy(vSharedSecret.data(), pasc->sShared.begin(), 32);
-            } else {
-                LogError("%s: HaveKey error.", __func__);
-                return false;
             }
+
+            vPath.push_back(pak->nKey);
+
+            std::vector<uint8_t> vSharedSecret;
             if (0 != pDevice->SignTransaction(vPath, vSharedSecret, txTo, nIn, scriptCode, nHashType, amount, sigversion, vchSig, pDevice->m_error)) {
                 LogError("%s: SignTransaction failed.", __func__);
                 return false;
