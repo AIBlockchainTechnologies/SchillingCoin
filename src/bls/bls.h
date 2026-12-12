@@ -186,7 +186,7 @@ public:
     inline void Unserialize(Stream& s, const bool specificLegacyScheme)
     {
         std::array<uint8_t, SerSize> vecBytes{};
-        s.read(AsWritableBytes(Span{vecBytes.data(), SerSize}));
+        s.read(MakeWritableByteSpan(vecBytes));
         SetBytes(vecBytes, specificLegacyScheme);
 
         if (!CheckMalleable(vecBytes, specificLegacyScheme)) {
@@ -469,7 +469,7 @@ public:
     inline void Unserialize(Stream& s, const bool specificLegacyScheme) const
     {
         std::unique_lock<std::mutex> l(mutex);
-        s.read(AsWritableBytes(Span{vecBytes.data(), BLSObject::SerSize}));
+        s.read(MakeWritableByteSpan(vecBytes));
         bufValid = std::any_of(vecBytes.begin(), vecBytes.end(), [](uint8_t c) { return c != 0; });
         bufLegacyScheme = specificLegacyScheme;
         objInitialized = false;

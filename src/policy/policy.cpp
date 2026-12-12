@@ -4,12 +4,14 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "policy/policy.h"
+
 #include "coins.h"
 #include "consensus/tx_verify.h"
-#include "policy/policy.h"
+#include "evo/providertx.h"
+#include "evo/sharedcollateral.h"
+#include "evo/specialtx.h"
 #include "protocol.h"
-#include "util/system.h"
-#include "validation.h"
 
 #include <vector>
 
@@ -36,109 +38,95 @@ bool IsDust(const CTxOut& txout, const CFeeRate& dustRelayFeeIn)
     return txout.nValue < GetDustThreshold(txout, dustRelayFeeIn);
 }
 
-bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType)
+bool IsStandard(const CScript& scriptPubKey, const std::optional<unsigned>& max_datacarrier_bytes, TxoutType& whichType)
 {
-    std::vector<valtype> vSolutions;
-    if (!Solver(scriptPubKey, whichType, vSolutions))
-        return false;
+    std::vector<std::vector<unsigned char>> vSolutions;
+    whichType = Solver(scriptPubKey, vSolutions);
 
-    if (whichType == TX_MULTISIG)
-    {
-        unsigned char m = vSolutions.front()[0];
-        unsigned char n = vSolutions.back()[0];
+    if (whichType == TxoutType::NONSTANDARD) {
+        return false;
+    } else if (whichType == TxoutType::MULTISIG) {
+        const unsigned char m = vSolutions.front()[0];
+        const unsigned char n = vSolutions.back()[0];
         // Support up to x-of-3 multisig txns as standard
-        if (n < 1 || n > 3)
+        if (n < 1 || n > 3) {
             return false;
-        if (m < 1 || m > n)
+        }
+        if (m < 1 || m > n) {
             return false;
-    } else if (whichType == TX_NULL_DATA &&
-                (!gArgs.GetBoolArg("-datacarrier", true) || scriptPubKey.size() > nMaxDatacarrierBytes))
-        return false;
+        }
+    } else if (whichType == TxoutType::NULL_DATA) {
+        if (!max_datacarrier_bytes || scriptPubKey.size() > *max_datacarrier_bytes) {
+            return false;
+        }
+    }
 
-    return whichType != TX_NONSTANDARD;
+    return true;
 }
 
-bool IsStandardTx(const CTransaction& tx, std::string& reason)
+bool IsStandardTx(const CTransaction& tx, const std::optional<unsigned>& max_datacarrier_bytes, bool permit_bare_multisig, const CFeeRate& dust_relay_fee, std::string& reason)
 {
-    AssertLockHeld(cs_main);
-
-    if (tx.nVersion < 1) {
+    if (tx.nVersion > TX_MAX_STANDARD_VERSION || tx.nVersion < 1) {
         reason = "version";
         return false;
     }
 
-    if (tx.nVersion == 2) {
-        reason = "version";
-        return false;
-    }
-
-    if (tx.nVersion > CTransaction::SPECIAL_VERSION) {
-        reason = "version";
-        return false;
-    }
-
-    if (tx.nVersion == 1 && tx.nType != TRANSACTION_NORMAL) {
-        reason = "type";
-        return false;
-    }
-
-    if (tx.vExtraPayload.size() > MAX_TX_EXTRA_PAYLOAD) {
-        reason = "payload-size";
-        return false;
-    }
-
-    // Treat non-final transactions as non-standard to prevent a specific type
-    // of double-spend attack, as well as DoS attacks. (if the transaction
-    // can't be mined, the attacker isn't expending resources broadcasting it)
-    if (!IsFinalTx(tx, chainActive.Height() + 1)) {
-        reason = "non-final";
-        return false;
-    }
-
-    unsigned int sz = ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION);
-    unsigned int nMaxSize = tx.ContainsZerocoins() ? MAX_ZEROCOIN_TX_SIZE : MAX_STANDARD_TX_SIZE;
-
-    if (sz >= nMaxSize) {
+    // Extremely large transactions with lots of inputs can cost the network
+    // almost as much to process as they cost the sender in fees, because
+    // computing signature hashes is O(ninputs*txsize). Limiting transactions
+    // to MAX_STANDARD_TX_SIZE mitigates CPU exhaustion attacks.
+    const unsigned int size = ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION);
+    if (size >= MAX_STANDARD_TX_SIZE) {
         reason = "tx-size";
         return false;
     }
 
     for (const CTxIn& txin : tx.vin) {
-        if (txin.IsZerocoinSpend())
-            continue;
-
-        if (txin.scriptSig.size() > 1650) {
+        if (txin.scriptSig.size() > MAX_STANDARD_SCRIPTSIG_SIZE) {
             reason = "scriptsig-size";
             return false;
         }
-
         if (!txin.scriptSig.IsPushOnly()) {
             reason = "scriptsig-not-pushonly";
             return false;
         }
     }
 
-    unsigned int nDataOut = 0;
-    txnouttype whichType;
-
-    for (const CTxOut& txout : tx.vout) {
-        if (!::IsStandard(txout.scriptPubKey, whichType)) {
+    unsigned int data_outputs{0};
+    TxoutType which_type;
+    for (uint32_t i = 0; i < tx.vout.size(); ++i) {
+        const CTxOut& txout = tx.vout[i];
+        if (!::IsStandard(txout.scriptPubKey, max_datacarrier_bytes, which_type)) {
+            // The shared-collateral template is intentionally nonstandard everywhere except in the
+            // one shape the consensus creation rule can accept: the declared collateral output of a
+            // shared registration. A template output in any other shape can never be spent, so
+            // relaying it would only propagate permanently frozen outputs.
+            if (tx.IsSpecialTxVersion() && tx.nType == TRANSACTION_PROVIDER_REGISTER &&
+                IsSharedCollateralScript(txout.scriptPubKey)) {
+                if (const auto pro_reg_tx = GetTxPayload<CProRegTx>(tx);
+                    pro_reg_tx && pro_reg_tx->IsShared() &&
+                    pro_reg_tx->collateralOutpoint.hash.IsNull() &&
+                    pro_reg_tx->collateralOutpoint.n == i) {
+                    continue;
+                }
+            }
             reason = "scriptpubkey";
             return false;
         }
 
-        if (whichType == TX_NULL_DATA) {
-            nDataOut++;
-        } else if ((whichType == TX_MULTISIG) && (!fIsBareMultisigStd)) {
+        if (which_type == TxoutType::NULL_DATA) {
+            ++data_outputs;
+        } else if (which_type == TxoutType::MULTISIG && !permit_bare_multisig) {
             reason = "bare-multisig";
             return false;
-        } else if (IsDust(txout, dustRelayFee)) {
+        } else if (IsDust(txout, dust_relay_fee)) {
             reason = "dust";
             return false;
         }
     }
 
-    if (nDataOut > 1) {
+    // Only one OP_RETURN output is permitted.
+    if (data_outputs > 1) {
         reason = "multi-op-return";
         return false;
     }
@@ -154,64 +142,59 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason)
  *    not consumed by scriptPubKey (or P2SH script)
  * 2. P2SH scripts with a crazy number of expensive
  *    CHECKSIG/CHECKMULTISIG operations
+ *
+ * Why bother? To avoid denial-of-service attacks; an attacker
+ * can submit a standard HASH... OP_EQUAL transaction, which
+ * will get accepted into blocks. The redemption script can be
+ * anything; an attacker could use a very expensive-to-check-upon-redemption
+ * script containing many CHECKSIG or CHECKMULTISIG operations.
  */
 bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
 {
-    if (tx.IsCoinBase() || tx.HasZerocoinSpendInputs())
-        return true; // coinbase has no inputs and zerocoinspend has a special input
+    if (tx.IsCoinBase()) {
+        return true;
+    }
 
-    for (unsigned int i = 0; i < tx.vin.size(); i++) {
+    for (unsigned int i = 0; i < tx.vin.size(); ++i) {
         const Coin& coin = mapInputs.AccessCoin(tx.vin[i].prevout);
-
-        if (coin.IsSpent())
+        if (coin.IsSpent()) {
             return false;
+        }
 
         const CTxOut& prev = coin.out;
+        std::vector<std::vector<unsigned char>> solutions;
+        const TxoutType which_type = Solver(prev.scriptPubKey, solutions);
 
-        std::vector<std::vector<unsigned char> > vSolutions;
-        txnouttype whichType;
-
-        const CScript& prevScript = prev.scriptPubKey;
-        if (!Solver(prevScript, whichType, vSolutions))
-            return false;
-
-        int nArgsExpected = ScriptSigArgsExpected(whichType, vSolutions);
-        if (nArgsExpected < 0)
-            return false;
-
-        std::vector<std::vector<unsigned char> > stack;
-        if (!EvalScript(
-                stack,
-                tx.vin[i].scriptSig,
-                false,
-                BaseSignatureChecker(),
-                SIGVERSION_BASE,
-                nullptr)) {
+        if (which_type == TxoutType::NONSTANDARD) {
+            // A ProDisTx spends the nonstandard shared-collateral template with an empty
+            // scriptSig. Consensus pins every other property of the spend.
+            if (tx.IsSpecialTxVersion() &&
+                tx.nType == TRANSACTION_PROVIDER_DISSOLVE &&
+                IsSharedCollateralScript(prev.scriptPubKey)) {
+                continue;
+            }
             return false;
         }
 
-        if (whichType == TX_SCRIPTHASH) {
-            if (stack.empty())
+        if (which_type == TxoutType::SCRIPTHASH) {
+            std::vector<std::vector<unsigned char>> stack;
+            if (!EvalScript(
+                    stack,
+                    tx.vin[i].scriptSig,
+                    SCRIPT_VERIFY_NONE,
+                    BaseSignatureChecker(),
+                    SigVersion::BASE)) {
                 return false;
+            }
+            if (stack.empty()) {
+                return false;
+            }
 
-            CScript subscript(stack.back().begin(), stack.back().end());
-            std::vector<std::vector<unsigned char> > vSolutions2;
-            txnouttype whichType2;
-
-            if (Solver(subscript, whichType2, vSolutions2)) {
-                int tmpExpected = ScriptSigArgsExpected(whichType2, vSolutions2);
-                if (tmpExpected < 0)
-                    return false;
-
-                nArgsExpected += tmpExpected;
-            } else {
-                unsigned int sigops = subscript.GetSigOpCount(true);
-                return (sigops <= MAX_P2SH_SIGOPS);
+            const CScript subscript(stack.back().begin(), stack.back().end());
+            if (subscript.GetSigOpCount(true) > MAX_P2SH_SIGOPS) {
+                return false;
             }
         }
-
-        if (stack.size() != (unsigned int)nArgsExpected)
-            return false;
     }
 
     return true;

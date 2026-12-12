@@ -16,41 +16,43 @@ BOOST_FIXTURE_TEST_SUITE(main_tests, TestingSetup)
 BOOST_AUTO_TEST_CASE(block_reward_schedule_test)
 {
     const Consensus::Params& consensus = Params().GetConsensus();
+    const auto subsidy = [&](int height) {
+        return GetBlockSubsidyInner(0, height, consensus, false);
+    };
 
     const CAmount initialReward = 22000000 * COIN;
 
-    // Preserve SCH's historical consensus values produced by the
-    // floating-point reward literals in GetBlockValue().
+    // Preserve SCH's exact historical consensus reward values.
     const CAmount standardReward = 3229999999;
     const CAmount reducedReward = 1614999999;
 
     // Height zero uses schedule height zero.
-    BOOST_CHECK_EQUAL(GetBlockValue(0), initialReward);
+    BOOST_CHECK_EQUAL(subsidy(0), initialReward);
 
     // Before fee-reward activation, SCH preserves its historical
     // previous-height reward lookup. Height one therefore also evaluates
     // schedule height zero.
-    BOOST_CHECK_EQUAL(GetBlockValue(1), initialReward);
+    BOOST_CHECK_EQUAL(subsidy(1), initialReward);
 
     // Subsequent historical heights use the standard reward.
-    BOOST_CHECK_EQUAL(GetBlockValue(2), standardReward);
+    BOOST_CHECK_EQUAL(subsidy(2), standardReward);
     BOOST_CHECK_EQUAL(
-        GetBlockValue(consensus.FeeRewardDistributionHeight - 1),
+        subsidy(consensus.FeeRewardDistributionHeight - 1),
         standardReward);
 
     // Fee-reward activation removes the historical one-height offset.
     // The subsidy itself remains at the standard rate at this boundary.
     BOOST_CHECK_EQUAL(
-        GetBlockValue(consensus.FeeRewardDistributionHeight),
+        subsidy(consensus.FeeRewardDistributionHeight),
         standardReward);
     BOOST_CHECK_EQUAL(
-        GetBlockValue(consensus.FeeRewardDistributionHeight + 1),
+        subsidy(consensus.FeeRewardDistributionHeight + 1),
         standardReward);
 
     // Verify the reward-reduction boundary.
-    BOOST_CHECK_EQUAL(GetBlockValue(5783306), standardReward);
-    BOOST_CHECK_EQUAL(GetBlockValue(5783307), reducedReward);
-    BOOST_CHECK_EQUAL(GetBlockValue(5783308), reducedReward);
+    BOOST_CHECK_EQUAL(subsidy(5783306), standardReward);
+    BOOST_CHECK_EQUAL(subsidy(5783307), reducedReward);
+    BOOST_CHECK_EQUAL(subsidy(5783308), reducedReward);
 
     // Every tested reward must remain within the active network's
     // consensus money range.

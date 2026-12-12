@@ -1428,64 +1428,6 @@ bool IsColdStakingEnabled()
     return gArgs.GetBoolArg("-coldstaking", true);
 }
 
-int64_t GetBlockValue(int nHeight)
-{
-    const Consensus::Params& consensus = Params().GetConsensus();
-
-    // Account for SCH's historical reward-height bug below activation.
-    // Consensus callers pass the height of the block being created or
-    // validated. Historical blocks used the previous block height when
-    // evaluating the reward schedule.
-    int nScheduleHeight = nHeight;
-    if (!consensus.IsFeeRewardDistributionActive(nHeight) &&
-        nScheduleHeight > 0) {
-        --nScheduleHeight;
-    }
-
-    int64_t nSubsidy = 0;
-
-    if (Params().NetworkID() == CBaseChainParams::TESTNET) {
-        if (nScheduleHeight < 200 && nScheduleHeight > 0)
-            return 1000000 * COIN;
-    }
-
-    if (nScheduleHeight == 0) {
-        nSubsidy = 22000000 * COIN;
-    }
-    else if (nScheduleHeight >= 5783307) {
-        nSubsidy = 16.15 * COIN;
-    }
-    else {
-        nSubsidy = 32.3 * COIN;
-    }
-
-    // Check if we reached the coin max supply.
-    //int64_t nMoneySupply = chainActive.Tip()->nMoneySupply;
-
-    //if (nMoneySupply + nSubsidy >= consensus.nMaxMoneyOut)
-    //    nSubsidy = consensus.nMaxMoneyOut - nMoneySupply;
-
-    //if (nMoneySupply >= consensus.nMaxMoneyOut)
-    //    nSubsidy = 0;
-
-    return nSubsidy;
-}
-
-int64_t GetMasternodePayment(int nHeight, int64_t blockValue, int nMasternodeCount)
-{
-	int64_t ret = 0;
-
-
-	if (nHeight <= 100) {
-		ret = blockValue / 100 * 0;
-	}
-	else if (nHeight > 100) {
-		ret = blockValue / 100 * 80;
-	}
-
-	return ret;
-}
-
 bool fLargeWorkForkFound = false;
 bool fLargeWorkInvalidChainFound = false;
 bool fBlockDatabaseForkFound = false;

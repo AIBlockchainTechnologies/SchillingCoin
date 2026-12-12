@@ -16,7 +16,7 @@
 #define SCHILLINGCOIN_WALLET_TYPES_H
 
 #include <script/solver.h>
-#include <script/ismine.h>
+#include <wallet/ismine.h>
 
 #include <type_traits>
 

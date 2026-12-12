@@ -1,4 +1,5 @@
 // Copyright (c) 2026 The Dash Core developers
+// Copyright (c) 2026 The SchillingCoin developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -202,7 +203,7 @@ bool AddressIndex::CustomAppend(const interfaces::BlockInfo& block)
     for (size_t i = 0; i < blockundo.vtxundo.size(); i++) {
         const CTransactionRef& tx = block.data->vtx[i + 1]; // +1 to skip coinbase
         const CTxUndo& txundo = blockundo.vtxundo[i];
-        const uint256 txhash = tx->GetHash();
+        const uint256 txhash = tx->GetHash().ToUint256();
 
         // Verify undo data matches transaction
         if (tx->vin.size() != txundo.vprevout.size()) {
@@ -227,7 +228,7 @@ bool AddressIndex::CustomAppend(const interfaces::BlockInfo& block)
                                       prevout.nValue * -1);
 
             // Remove from unspent index
-            addressUnspentIndex.emplace_back(CAddressUnspentKey(address_type, address_bytes, input.prevout.hash,
+            addressUnspentIndex.emplace_back(CAddressUnspentKey(address_type, address_bytes, input.prevout.hash.ToUint256(),
                                                                 input.prevout.n),
                                              CAddressUnspentValue() // Null value means delete
             );
@@ -255,7 +256,7 @@ bool AddressIndex::CustomAppend(const interfaces::BlockInfo& block)
 
     // Also process coinbase outputs (receiving activity only)
     const CTransactionRef& coinbase = block.data->vtx[0];
-    const uint256 coinbase_hash = coinbase->GetHash();
+    const uint256 coinbase_hash = coinbase->GetHash().ToUint256();
     for (size_t k = 0; k < coinbase->vout.size(); k++) {
         const CTxOut& out = coinbase->vout[k];
 
@@ -316,7 +317,7 @@ bool AddressIndex::CustomRewind(const interfaces::BlockKey& current_tip, const i
         for (size_t i = blockundo.vtxundo.size(); i > 0; --i) {
             const CTransactionRef& tx = block.vtx[i];
             const CTxUndo& txundo = blockundo.vtxundo[i-1];
-            const uint256 txhash = tx->GetHash();
+            const uint256 txhash = tx->GetHash().ToUint256();
 
             // Undo outputs (remove from unspent index and transaction history)
             for (size_t k = 0; k < tx->vout.size(); k++) {
@@ -361,7 +362,7 @@ bool AddressIndex::CustomRewind(const interfaces::BlockKey& current_tip, const i
                                           prevout.nValue * -1);
 
                 // Restore to unspent index
-                addressUnspentIndex.emplace_back(CAddressUnspentKey(address_type, address_bytes, input.prevout.hash, input.prevout.n),
+                addressUnspentIndex.emplace_back(CAddressUnspentKey(address_type, address_bytes, input.prevout.hash.ToUint256(), input.prevout.n),
                                                  CAddressUnspentValue(prevout.nValue, prevout.scriptPubKey, coin.nHeight));
             }
         }
@@ -369,7 +370,7 @@ bool AddressIndex::CustomRewind(const interfaces::BlockKey& current_tip, const i
         // Process coinbase outputs (remove from indices)
         if (!block.vtx.empty()) {
             const CTransactionRef& coinbase_tx = block.vtx[0];
-            const uint256 cb_hash = coinbase_tx->GetHash();
+            const uint256 cb_hash = coinbase_tx->GetHash().ToUint256();
 
             for (size_t k = 0; k < coinbase_tx->vout.size(); k++) {
                 const CTxOut& out = coinbase_tx->vout[k];

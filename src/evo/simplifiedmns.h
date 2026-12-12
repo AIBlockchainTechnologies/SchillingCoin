@@ -34,8 +34,6 @@ public:
     CBLSLazyPublicKey pubKeyOperator;
     CKeyID keyIDVoting;
     bool isValid{false};
-    uint16_t platformHTTPPort{0};
-    uint160 platformNodeID{};
     CScript scriptPayout; // mem-only
     MasternodePayoutShares payouts; // mem-only
     CollateralShares shares; // mem-only
@@ -46,8 +44,7 @@ public:
     CSimplifiedMNListEntry() = default;
     CSimplifiedMNListEntry(const uint256& proreg_tx_hash, const uint256& confirmed_hash,
                            const std::shared_ptr<NetInfoInterface>& net_info, const CBLSLazyPublicKey& pubkey_operator,
-                           const CKeyID& keyid_voting, bool is_valid, uint16_t platform_http_port,
-                           const uint160& platform_node_id, const CScript& script_payout,
+                           const CKeyID& keyid_voting, bool is_valid, const CScript& script_payout,
                            const MasternodePayoutShares& payouts, const CollateralShares& shares,
                            const CScript& script_operator_payout, uint16_t version, MnType type);
 
@@ -60,9 +57,7 @@ public:
                keyIDVoting == rhs.keyIDVoting &&
                isValid == rhs.isValid &&
                nVersion == rhs.nVersion &&
-               nType == rhs.nType &&
-               platformHTTPPort == rhs.platformHTTPPort &&
-               platformNodeID == rhs.platformNodeID;
+               nType == rhs.nType;
     }
 
     bool operator!=(const CSimplifiedMNListEntry& rhs) const

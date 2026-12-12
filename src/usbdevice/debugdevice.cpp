@@ -1,4 +1,5 @@
 // Copyright (c) 2018-2019 The Particl Core developers
+// Copyright (c) 2026 The SchillingCoin developers
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -9,9 +10,11 @@
 #include <univalue.h>
 #include <validation.h>
 
+#include <string_view>
+
 namespace usb_device {
 
-const char *seed = "debug key";
+constexpr std::string_view seed{"debug key"};
 
 const size_t MAX_BIP32_PATH = 10;
 
@@ -22,7 +25,7 @@ CDebugDevice::CDebugDevice()
     strcpy(cSerialNo, "1");
     nInterface = 0;
 
-    ekv.SetSeed((const uint8_t*)seed, strlen(seed));
+    ekv.SetSeed(MakeByteSpan(seed));
 };
 
 

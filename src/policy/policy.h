@@ -31,8 +31,17 @@ static constexpr unsigned int DEFAULT_BLOCK_MIN_TX_FEE{1000};
 /** The maximum serialized size for transactions SCH is willing to relay or mine. */
 static constexpr unsigned int MAX_STANDARD_TX_SIZE{100000};
 
+/** The minimum size for transactions we're willing to relay/mine: one larger than 64. */
+static constexpr unsigned int MIN_STANDARD_TX_SIZE{65};
+
 /** Maximum number of signature check operations in an IsStandard() P2SH script. */
 static constexpr unsigned int MAX_P2SH_SIGOPS{15};
+
+/** The maximum number of sigops we're willing to relay/mine in a single transaction. */
+static constexpr unsigned int MAX_STANDARD_TX_SIGOPS{4000};
+
+/** The maximum size of a standard ScriptSig. */
+static constexpr unsigned int MAX_STANDARD_SCRIPTSIG_SIZE{1650};
 
 /** Default for -incrementalrelayfee. */
 static constexpr unsigned int DEFAULT_INCREMENTAL_RELAY_FEE{1000};
@@ -96,8 +105,14 @@ CAmount GetDustThreshold(const CTxOut& txout, const CFeeRate& dustRelayFeeIn);
 CAmount GetDustThreshold(const CFeeRate& dustRelayFeeIn);
 bool IsDust(const CTxOut& txout, const CFeeRate& dustRelayFeeIn);
 
-bool IsStandard(const CScript& scriptPubKey, TxoutType& whichType);
-bool IsStandardTx(const CTransaction& tx, std::string& reason);
+bool IsStandard(const CScript& scriptPubKey, const std::optional<unsigned>& max_datacarrier_bytes, TxoutType& whichType);
+
+// Changing the default transaction version requires a two-step process: first
+// adapting relay policy by bumping TX_MAX_STANDARD_VERSION, and then later
+// allowing the new transaction version in the wallet/RPC.
+static constexpr decltype(CTransaction::nVersion) TX_MAX_STANDARD_VERSION{3};
+
+bool IsStandardTx(const CTransaction& tx, const std::optional<unsigned>& max_datacarrier_bytes, bool permit_bare_multisig, const CFeeRate& dust_relay_fee, std::string& reason);
 bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs);
 
 /** Compute the virtual transaction size (weight reinterpreted as bytes). */

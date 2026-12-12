@@ -57,6 +57,7 @@ struct WalletContext;
 
 namespace DBKeys {
 
+extern const std::string FLAGS;
 extern const std::string MASTER_KEY;
 
 extern const std::string PART_EXTACC;
@@ -214,6 +215,7 @@ public:
     bool ErasePool(int64_t nPool);
 
     bool WriteMinVersion(int nVersion);
+    bool WriteWalletFlags(uint64_t flags);
 
     bool WriteLockedUTXO(const COutPoint& output);
     bool EraseLockedUTXO(const COutPoint& output);

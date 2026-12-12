@@ -39,6 +39,7 @@ static uint64_t nAccountingEntryNumber = 0;
 namespace wallet {
 namespace DBKeys {
 
+const std::string FLAGS{"flags"};
 const std::string LOCKED_UTXO{"lockedutxo"};
 const std::string MASTER_KEY{"mkey"};
 
@@ -305,6 +306,11 @@ bool WalletBatch::WriteMinVersion(int nVersion)
     return WriteIC(std::string("minversion"), nVersion);
 }
 
+bool WalletBatch::WriteWalletFlags(uint64_t flags)
+{
+    return WriteIC(DBKeys::FLAGS, flags);
+}
+
 bool WalletBatch::WriteLockedUTXO(const COutPoint& output)
 {
     return WriteIC(std::make_pair(DBKeys::LOCKED_UTXO, std::make_pair(output.hash, output.n)), uint8_t{'1'});
@@ -504,31 +510,58 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, CW
         } else if (strType == "tx") {
             uint256 hash;
             ssKey >> hash;
-            CWalletTx wtx;
-            ssValue >> wtx;
-            if (wtx.GetHash() != hash)
-                return false;
 
-            // Undo serialize changes in 31600
-            if (31404 <= wtx.fTimeReceivedIsTxTime && wtx.fTimeReceivedIsTxTime <= 31703) {
-                if (!ssValue.empty()) {
-                    char fTmp;
-                    char fUnused;
-                    ssValue >> fTmp >> fUnused >> wtx.strFromAccount;
-                    strErr = strprintf("LoadWallet() upgrading tx ver=%d %d '%s' %s",
-                        wtx.fTimeReceivedIsTxTime, fTmp, wtx.strFromAccount, hash.ToString());
-                    wtx.fTimeReceivedIsTxTime = fTmp;
-                } else {
-                    strErr = strprintf("LoadWallet() repairing tx ver=%d %s", wtx.fTimeReceivedIsTxTime, hash.ToString());
-                    wtx.fTimeReceivedIsTxTime = 0;
+            bool load_result = true;
+            const auto fill_wtx = [&](CWalletTx& wtx, bool new_tx) {
+                if (!new_tx) {
+                    strErr = "Error: duplicate transaction found in wallet database";
+                    load_result = false;
+                    return false;
                 }
-                wss.vWalletUpgrade.push_back(hash);
+
+                ssValue >> wtx;
+                if (wtx.GetHash() != hash) {
+                    load_result = false;
+                    return false;
+                }
+
+                // Undo serialize changes in 31600.
+                if (31404 <= wtx.fTimeReceivedIsTxTime &&
+                    wtx.fTimeReceivedIsTxTime <= 31703) {
+                    if (!ssValue.empty()) {
+                        char fTmp;
+                        char fUnused;
+                        ssValue >> fTmp >> fUnused >> wtx.strFromAccount;
+                        strErr = strprintf(
+                            "LoadWallet() upgrading tx ver=%d %d '%s' %s",
+                            wtx.fTimeReceivedIsTxTime,
+                            fTmp,
+                            wtx.strFromAccount,
+                            hash.ToString());
+                        wtx.fTimeReceivedIsTxTime = fTmp;
+                    } else {
+                        strErr = strprintf(
+                            "LoadWallet() repairing tx ver=%d %s",
+                            wtx.fTimeReceivedIsTxTime,
+                            hash.ToString());
+                        wtx.fTimeReceivedIsTxTime = 0;
+                    }
+                    wss.vWalletUpgrade.push_back(hash);
+                }
+
+                if (wtx.nOrderPos == -1) {
+                    wss.fAnyUnordered = true;
+                }
+
+                return true;
+            };
+
+            if (!pwallet->LoadToWallet(hash, fill_wtx)) {
+                return false;
             }
-
-            if (wtx.nOrderPos == -1)
-                wss.fAnyUnordered = true;
-
-            pwallet->AddToWallet(wtx, true, nullptr);
+            if (!load_result) {
+                return false;
+            }
         } else if (strType == "acentry") {
             std::string strAccount;
             ssKey >> strAccount;
@@ -807,6 +840,16 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
             }
 
             pwallet->LoadMinVersion(nMinVersion);
+        }
+
+        // Load wallet flags, so they are known when processing other records.
+        // The FLAGS key is absent during wallet creation.
+        uint64_t flags;
+        if (m_batch->Read(DBKeys::FLAGS, flags)) {
+            if (!pwallet->LoadWalletFlags(flags)) {
+                pwallet->WalletLogPrintf("Error reading wallet database: Unknown non-tolerable wallet flags found\n");
+                return DBErrors::CORRUPT;
+            }
         }
 
         std::unique_ptr<wallet::DatabaseCursor> cursor =

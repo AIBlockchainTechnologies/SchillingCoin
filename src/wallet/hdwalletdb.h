@@ -182,27 +182,6 @@ public:
     }
 };
 
-class CVoteToken
-{
-public:
-    CVoteToken() {};
-    CVoteToken(uint32_t nToken_, int nStart_, int nEnd_, int64_t nTimeAdded_) :
-        nToken(nToken_), nStart(nStart_), nEnd(nEnd_), nTimeAdded(nTimeAdded_) {};
-
-    uint32_t nToken;
-    int nStart;
-    int nEnd;
-    int64_t nTimeAdded;
-
-    SERIALIZE_METHODS(CVoteToken, obj)
-    {
-        READWRITE(obj.nToken);
-        READWRITE(obj.nStart);
-        READWRITE(obj.nEnd);
-        READWRITE(obj.nTimeAdded);
-    }
-};
-
 /** Access to the wallet database */
 class CHDWalletDB : public WalletBatch
 {
@@ -357,10 +336,6 @@ public:
 
     bool WriteAddressBookEntry(const std::string &sKey, const wallet::CAddressBookData &data);
     bool EraseAddressBookEntry(const std::string &sKey);
-
-    bool ReadVoteTokens(std::vector<CVoteToken> &vVoteTokens);
-    bool WriteVoteTokens(const std::vector<CVoteToken> &vVoteTokens);
-    bool EraseVoteTokens();
 
     bool WriteTxRecord(const uint256 &hash, const CTransactionRecord &rtx);
     bool EraseTxRecord(const uint256 &hash);

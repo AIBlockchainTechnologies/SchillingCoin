@@ -7,41 +7,35 @@
 #define SCHILLINGCOIN_QT_WALLETMODELTRANSACTION_H
 
 #include "consensus/amount.h"
+#include "primitives/transaction.h"
 #include "walletmodel.h"
 
 #include <QObject>
 #include <vector>
 
 class SendCoinsRecipient;
-class CReserveKey;
-class CWallet;
-class CWalletTx;
 
 /** Data model for a walletmodel transaction. */
 class WalletModelTransaction
 {
 public:
     explicit WalletModelTransaction(const std::vector<SendCoinsRecipient>& recipients);
-    ~WalletModelTransaction();
 
-    std::vector<SendCoinsRecipient> getRecipients();
+    std::vector<SendCoinsRecipient> getRecipients() const;
 
-    CWalletTx* getTransaction();
+    CTransactionRef& getWtx();
+    void setWtx(const CTransactionRef& newTx);
     unsigned int getTransactionSize();
 
     void setTransactionFee(const CAmount& newFee);
-    CAmount getTransactionFee();
+    CAmount getTransactionFee() const;
 
-    CAmount getTotalTransactionAmount();
-
-    void newPossibleKeyChange(CWallet* wallet);
-    CReserveKey* getPossibleKeyChange();
+    CAmount getTotalTransactionAmount() const;
 
 private:
     const std::vector<SendCoinsRecipient> recipients;
-    CWalletTx* walletTransaction;
-    CReserveKey* keyChange;
-    CAmount fee;
+    CTransactionRef wtx;
+    CAmount fee{0};
 };
 
 #endif // SCHILLINGCOIN_QT_WALLETMODELTRANSACTION_H

@@ -545,9 +545,8 @@ void CoinControlDialog::updateDialogLabels()
         return;
     }
 
-    std::vector<COutPoint> vCoinControl;
+    const std::vector<COutPoint> vCoinControl{coinControl->ListSelected()};
     std::vector<COutput> vOutputs;
-    coinControl->ListSelected(vCoinControl);
     model->getOutputs(vCoinControl, vOutputs);
 
     CAmount nAmount = 0;
@@ -604,9 +603,8 @@ void CoinControlDialog::updateLabels(WalletModel* model, QDialog* dialog)
     int nQuantityUncompressed = 0;
     bool fAllowFree = false;
 
-    std::vector<COutPoint> vCoinControl;
+    const std::vector<COutPoint> vCoinControl{coinControl->ListSelected()};
     std::vector<COutput> vOutputs;
-    coinControl->ListSelected(vCoinControl);
     model->getOutputs(vCoinControl, vOutputs);
 
     for (const COutput& out : vOutputs) {

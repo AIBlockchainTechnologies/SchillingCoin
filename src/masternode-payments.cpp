@@ -303,13 +303,20 @@ void CMasternodePayments::FillBlockPayee(CMutableTransaction& txNew, int64_t nFe
     }
 
     const int nBlockHeight = pindexPrev->nHeight + 1;
-    const CAmount blockValue = GetBlockValue(pindexPrev->nHeight);
+    const Consensus::Params& consensus = Params().GetConsensus();
+    const CAmount blockValue = GetBlockSubsidyInner(
+        pindexPrev->nBits,
+        pindexPrev->nHeight,
+        consensus,
+        false);
 
-    CAmount masternodePayment =
-        GetMasternodePayment(pindexPrev->nHeight, blockValue, 0);
+    CAmount masternodePayment = GetMasternodePayment(
+        pindexPrev->nHeight,
+        blockValue,
+        consensus);
 
     if (fProofOfStake &&
-        Params().GetConsensus().IsFeeRewardDistributionActive(nBlockHeight)) {
+        consensus.IsFeeRewardDistributionActive(nBlockHeight)) {
         const CAmount stakerFeeReward = nFees * 20 / 100;
         const CAmount masternodeFeeReward = nFees - stakerFeeReward;
         masternodePayment += masternodeFeeReward;
@@ -539,9 +546,13 @@ bool CMasternodeBlockPayees::IsTransactionValid(const CTransaction& txNew, CAmou
 
     std::string strPayeesPossible = "";
 
-    const CAmount nReward = GetBlockValue(nBlockHeight);
-    const int mn_count_drift =
-        Params().GetConsensus().nMasternodeCountDrift;
+    const Consensus::Params& consensus = Params().GetConsensus();
+    const CAmount nReward = GetBlockSubsidyInner(
+        0,
+        nBlockHeight,
+        consensus,
+        false);
+    const int mn_count_drift = consensus.nMasternodeCountDrift;
 
     // Get a stable number of masternodes by ignoring newly activated
     // (< 8000 sec old) masternodes.
@@ -551,10 +562,9 @@ bool CMasternodeBlockPayees::IsTransactionValid(const CTransaction& txNew, CAmou
     CAmount requiredMasternodePayment = GetMasternodePayment(
         nBlockHeight,
         nReward,
-        nMasternode_Drift_Count);
+        consensus);
 
-    if (Params().GetConsensus().IsFeeRewardDistributionActive(
-            nBlockHeight)) {
+    if (consensus.IsFeeRewardDistributionActive(nBlockHeight)) {
         const CAmount stakerFeeReward = nFees * 20 / 100;
         const CAmount masternodeFeeReward =
             nFees - stakerFeeReward;

@@ -1,9 +1,10 @@
 // Copyright (c) 2018-2019 The Particl Core developers
+// Copyright (c) 2026 The SchillingCoin developers
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef PARTICL_USBDEVICE_DEBUGDEVICE_H
-#define PARTICL_USBDEVICE_DEBUGDEVICE_H
+#ifndef SCHILLINGCOIN_USBDEVICE_DEBUGDEVICE_H
+#define SCHILLINGCOIN_USBDEVICE_DEBUGDEVICE_H
 
 #include <usbdevice/usbdevice.h>
 #include <key/extkey.h>
@@ -34,4 +35,4 @@ public:
 
 } // usb_device
 
-#endif // PARTICL_USBDEVICE_DEBUGDEVICE_H
+#endif // SCHILLINGCOIN_USBDEVICE_DEBUGDEVICE_H

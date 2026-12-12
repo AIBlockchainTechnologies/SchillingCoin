@@ -31,14 +31,12 @@ void RegisterSignMessageRPCCommands(CRPCTable&);
 void RegisterSignerRPCCommands(CRPCTable &tableRPC);
 void RegisterTxoutProofRPCCommands(CRPCTable&);
 void RegisterMasternodeRPCCommands(CRPCTable &tableRPC);
-void RegisterGovernanceRPCCommands(CRPCTable &tableRPC);
 void RegisterEvoRPCCommands(CRPCTable &tableRPC);
 void RegisterQuorumsRPCCommands(CRPCTable &tableRPC);
 
 #ifdef ENABLE_WALLET
 // SchillingCoin-specific wallet-only RPC commands
 Span<const CRPCCommand> GetWalletEvoRPCCommands();
-Span<const CRPCCommand> GetWalletGovernanceRPCCommands();
 Span<const CRPCCommand> GetWalletMasternodeRPCCommands();
 #endif // ENABLE_WALLET
 
@@ -58,7 +56,6 @@ static inline void RegisterAllCoreRPCCommands(CRPCTable &t)
 #endif // ENABLE_EXTERNAL_SIGNER
     RegisterTxoutProofRPCCommands(t);
     RegisterMasternodeRPCCommands(t);
-    RegisterGovernanceRPCCommands(t);
     RegisterEvoRPCCommands(t);
     RegisterQuorumsRPCCommands(t);
 }

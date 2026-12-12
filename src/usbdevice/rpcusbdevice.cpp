@@ -916,7 +916,7 @@ static RPCHelpMan initaccountfromdevice()
             vchSig.insert(vchSig.end(), sekExternal->kp.pubkey.begin(), sekExternal->kp.pubkey.end());
 
             CExtKey evStealthScan;
-            evStealthScan.SetSeed(vchSig.data(), vchSig.size());
+            evStealthScan.SetSeed(MakeByteSpan(vchSig));
 
             CStoredExtKey *sekStealthScan = new CStoredExtKey();
             sekStealthScan->kp = CExtKeyPair(evStealthScan);

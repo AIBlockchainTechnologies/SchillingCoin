@@ -226,7 +226,6 @@ static const std::map<std::string, BCLog::LogFlags, std::less<>> LOG_CATEGORIES_
     {"db", BCLog::DB},
 
     // Transitional entries pending excluded-subsystem retirement.
-    {"gobject", BCLog::GOBJECT},
     {"coinjoin", BCLog::COINJOIN},
     {"spork", BCLog::SPORK},
 };

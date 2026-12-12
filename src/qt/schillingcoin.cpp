@@ -20,6 +20,7 @@
 #include "net.h"
 #include "networkstyle.h"
 #include "optionsmodel.h"
+#include "platformstyle.h"
 #include "qt/schillingcoin/schillingcoingui.h"
 #include "qt/schillingcoin/splash.h"
 #include "qt/schillingcoin/welcomecontentwidget.h"
@@ -36,6 +37,7 @@
 #include "paymentserver.h"
 #include "wallet/wallet.h"
 #include "wallet/walletutil.h"
+#include "walletcontroller.h"
 #include "walletmodel.h"
 #endif
 
@@ -201,6 +203,8 @@ public:
     interfaces::Node& node() const { return *m_node; }
     /// Create options model
     void createOptionsModel();
+    /// Create platform-specific GUI style
+    void setupPlatformStyle();
     /// Create main window
     bool createWindow(const NetworkStyle* networkStyle);
     /// Create splash screen
@@ -244,9 +248,10 @@ private:
     ClientModel* clientModel;
     SchillingCoinGUI* window;
     QTimer* pollShutdownTimer;
+    const PlatformStyle* platformStyle;
 #ifdef ENABLE_WALLET
     PaymentServer* paymentServer;
-    WalletModel* walletModel;
+    WalletController* m_wallet_controller;
 #endif
     std::vector<std::string> wordlist;
     int returnValue;
@@ -325,13 +330,27 @@ BitcoinApplication::BitcoinApplication(int& argc, char** argv) : QApplication(ar
                                                                  clientModel(0),
                                                                  window(0),
                                                                  pollShutdownTimer(0),
+                                                                 platformStyle(nullptr),
 #ifdef ENABLE_WALLET
                                                                  paymentServer(0),
-                                                                 walletModel(0),
+                                                                 m_wallet_controller(nullptr),
 #endif
                                                                  returnValue(0)
 {
     setQuitOnLastWindowClosed(false);
+}
+
+void BitcoinApplication::setupPlatformStyle()
+{
+    // UI per-platform customization
+    // This must be done inside the BitcoinApplication constructor, or after it, because
+    // PlatformStyle::instantiate requires a QApplication
+    std::string platformName;
+    platformName = gArgs.GetArg("-uiplatform", "other");
+    platformStyle = PlatformStyle::instantiate(QString::fromStdString(platformName));
+    if (!platformStyle) // Fall back to "other" if specified name not found
+        platformStyle = PlatformStyle::instantiate("other");
+    assert(platformStyle);
 }
 
 BitcoinApplication::~BitcoinApplication()
@@ -345,6 +364,8 @@ BitcoinApplication::~BitcoinApplication()
 
     delete window;
     window = 0;
+    delete platformStyle;
+    platformStyle = nullptr;
 #ifdef ENABLE_WALLET
     delete paymentServer;
     paymentServer = 0;
@@ -492,9 +513,8 @@ void BitcoinApplication::requestShutdown()
     pollShutdownTimer->stop();
 
 #ifdef ENABLE_WALLET
-    window->removeAllWallets();
-    delete walletModel;
-    walletModel = 0;
+    delete m_wallet_controller;
+    m_wallet_controller = nullptr;
 #endif
     delete clientModel;
     clientModel = 0;
@@ -520,13 +540,8 @@ void BitcoinApplication::initializeResult(int retval)
         window->setClientModel(clientModel);
 
 #ifdef ENABLE_WALLET
-        if (pwalletMain) {
-            walletModel = new WalletModel(pwalletMain, optionsModel);
-
-            window->addWallet(SchillingCoinGUI::DEFAULT_WALLET, walletModel);
-            window->setCurrentWallet(SchillingCoinGUI::DEFAULT_WALLET);
-
-        }
+        m_wallet_controller = new WalletController(*clientModel, platformStyle, window);
+        window->setWalletController(m_wallet_controller, gArgs.GetBoolArg("-min", false));
 #endif
 
         // If -min option passed, start window minimized.
@@ -599,6 +614,8 @@ int main(int argc, char* argv[])
     BitcoinApplication app(argc, argv);
     std::unique_ptr<interfaces::Init> init = interfaces::MakeGuiInit(argc, argv);
     assert(init);
+
+    app.setupPlatformStyle();
 
     // Register meta types used for QMetaObject::invokeMethod
     qRegisterMetaType<bool*>();

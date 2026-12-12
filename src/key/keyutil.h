@@ -1,9 +1,10 @@
 // Copyright (c) 2017-2020 The Particl Core developers
+// Copyright (c) 2026 The SchillingCoin developers
 // Distributed under the MIT/X11 software license, see the accompanying
 // file license.txt or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef PARTICL_KEY_KEYUTIL_H
-#define PARTICL_KEY_KEYUTIL_H
+#ifndef SCHILLINGCOIN_KEY_KEYUTIL_H
+#define SCHILLINGCOIN_KEY_KEYUTIL_H
 
 #include <stdint.h>
 #include <vector>
@@ -17,4 +18,4 @@ inline uint32_t WithoutHardenedBit(uint32_t n)  { return (n &= ~((uint32_t)1 << 
 bool VerifyChecksum(const std::vector<uint8_t> &data);
 
 
-#endif // PARTICL_KEY_KEYUTIL_H
+#endif // SCHILLINGCOIN_KEY_KEYUTIL_H

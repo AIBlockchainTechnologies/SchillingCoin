@@ -8,6 +8,7 @@
 #include "walletmodel.h"
 
 #include "addresstablemodel.h"
+#include "clientmodel.h"
 #include "db.h"
 #include "guiinterface.h"
 #include "guiconstants.h"
@@ -22,7 +23,9 @@
 #include "wallet/wallet.h"
 #include "wallet/walletdb.h"
 
+#include <functional>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <stdint.h>
 
@@ -37,10 +40,12 @@ static std::mutex g_queueMutex;
 static bool fQueueNotifications = false;
 static std::vector<std::pair<uint256, ChangeType>> vQueueNotifications;
 
-WalletModel::WalletModel(CWallet* wallet, OptionsModel* optionsModel, QObject* parent) :
+WalletModel::WalletModel(std::unique_ptr<interfaces::Wallet> wallet, ClientModel& client_model, const PlatformStyle* platformStyle, QObject* parent) :
     QObject(parent),
-    wallet(wallet),
-    optionsModel(optionsModel),
+    m_wallet(std::move(wallet)),
+    m_client_model(&client_model),
+    m_platform_style(platformStyle),
+    optionsModel(client_model.getOptionsModel()),
     addressTableModel(nullptr),
     transactionTableModel(nullptr),
     recentRequestsTableModel(nullptr),
@@ -51,6 +56,8 @@ WalletModel::WalletModel(CWallet* wallet, OptionsModel* optionsModel, QObject* p
     cachedEncryptionStatus(Unencrypted),
     cachedNumBlocks(0)
 {
+    CWallet* const wallet = m_wallet->wallet();
+
     fHaveWatchOnly = wallet->HaveWatchOnly();
     fHaveMultiSig = wallet->HaveMultiSig();
     fForceCheckBalanceChanged = false;

@@ -62,7 +62,6 @@ enum LogFlags : CategoryMask {
     DB = (CategoryMask{1} << 42),
 
     // Transitional categories pending retirement of excluded subsystems.
-    GOBJECT = (CategoryMask{1} << 43),
     COINJOIN = (CategoryMask{1} << 44),
     SPORK = (CategoryMask{1} << 45),
     CREDITPOOL = (CategoryMask{1} << 46),

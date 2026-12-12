@@ -16,6 +16,7 @@
 #include <util/check.h>
 #include <util/fees.h>
 #include <util/moneystr.h>
+#include <util/rbf.h>
 #include <util/trace.h>
 #include <util/translation.h>
 #include <wallet/coincontrol.h>
@@ -178,8 +179,8 @@ util::Result<PreSelectedInputs> FetchSelectedInputs(const CWallet& wallet, const
         }
 
         // If available, override calculated size with coin control specified size
-        if (coin_control.HasInputWeight(outpoint)) {
-            input_bytes = GetVirtualTransactionSize(coin_control.GetInputWeight(outpoint), 0, 0);
+        if (const auto input_weight = coin_control.GetInputWeight(outpoint)) {
+            input_bytes = GetVirtualTransactionSize(*input_weight, 0, 0);
         }
 
         if (input_bytes == -1) {
@@ -273,6 +274,12 @@ CoinsResult AvailableCoins(const CWallet& wallet,
                 continue;
             }
 
+            // --Skip P2CS outputs
+            // skip cold coins
+            if (mine == ISMINE_COLD && (!params.include_cold_staking || !wallet.HasDelegator(output))) continue;
+            // skip delegated coins
+            if (mine == ISMINE_SPENDABLE_DELEGATED && !params.include_delegated) continue;
+
             if (!allow_used_addresses && wallet.IsSpentKey(output.scriptPubKey)) {
                 continue;
             }
@@ -283,7 +290,10 @@ CoinsResult AvailableCoins(const CWallet& wallet,
             // Because CalculateMaximumSignedInputSize just uses ProduceSignature and makes a dummy signature,
             // it is safe to assume that this input is solvable if input_bytes is greater -1.
             bool solvable = input_bytes > -1;
-            bool spendable = ((mine & ISMINE_SPENDABLE) != ISMINE_NO) || (((mine & ISMINE_WATCH_ONLY) != ISMINE_NO) && (coinControl && coinControl->fAllowWatchOnly && solvable));
+            bool spendable = ((mine & ISMINE_SPENDABLE) != ISMINE_NO) ||
+                             (((mine & ISMINE_WATCH_ONLY) != ISMINE_NO) && (coinControl && coinControl->fAllowWatchOnly && solvable)) ||
+                             ((mine & ((params.include_cold_staking ? ISMINE_COLD : ISMINE_NO) |
+                                       (params.include_delegated ? ISMINE_SPENDABLE_DELEGATED : ISMINE_NO))) != ISMINE_NO);
 
             // Filter by spendable outputs only
             if (!spendable && params.only_spendable) continue;
@@ -734,8 +744,10 @@ static void DiscourageFeeSniping(CMutableTransaction& tx, FastRandomContext& rng
     for (const auto& in : tx.vin) {
         // Can not be FINAL for locktime to work
         assert(in.nSequence != CTxIn::SEQUENCE_FINAL);
-        // May be MAX NONFINAL to disable BIP68
+        // May be MAX NONFINAL to disable both BIP68 and BIP125
         if (in.nSequence == CTxIn::MAX_SEQUENCE_NONFINAL) continue;
+        // May be MAX BIP125 to disable BIP68 and enable BIP125
+        if (in.nSequence == MAX_BIP125_RBF_SEQUENCE) continue;
         // The wallet does not support any other sequence-use right now.
         assert(false);
     }
@@ -912,6 +924,13 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
     const SelectionResult& result = *select_coins_res;
     TRACE5(coin_selection, selected_coins, wallet.GetName().c_str(), GetAlgorithmName(result.GetAlgo()).c_str(), result.GetTarget(), result.GetWaste(), result.GetSelectedValue());
 
+    const bool stake_delegation_voided = std::any_of(
+        result.GetInputSet().cbegin(),
+        result.GetInputSet().cend(),
+        [](const COutput& coin) {
+            return coin.txout.scriptPubKey.IsPayToColdStaking();
+        });
+
     const CAmount change_amount = result.GetChange(coin_selection_params.min_viable_change, coin_selection_params.m_change_fee);
     CTxOut newTxOut(change_amount, scriptChange);
     if (change_amount > 0) {
@@ -944,17 +963,75 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
         }
     }
 
-    // The sequence number is set to non-maxint so that DiscourageFeeSniping
-    // works.
-    const uint32_t nSequence{CTxIn::SEQUENCE_FINAL - 1};
-    for (const auto& coin : result.GetInputSet()) {
-        txNew.vin.emplace_back(coin.outpoint, CScript(), nSequence);
-    }
-    DiscourageFeeSniping(txNew, rng_fast, wallet.chain(), wallet.GetLastBlockHash(), wallet.GetLastBlockHeight());
+    // Shuffle selected coins and fill in final vin.
+    std::vector<COutput> selected_coins = result.GetShuffledInputVector();
 
-    // Fill in final vin and shuffle/sort it
-    if (sort_bip69) { std::sort(txNew.vin.begin(), txNew.vin.end(), CompareInputBIP69()); }
-    else { Shuffle(txNew.vin.begin(), txNew.vin.end(), coin_selection_params.rng_fast); }
+    if (coin_control.HasSelected() && coin_control.HasSelectedOrder()) {
+        // Keep preselected inputs first and in their caller-provided order.
+        std::stable_sort(
+            selected_coins.begin(),
+            selected_coins.end(),
+            [&coin_control](const COutput& a, const COutput& b) {
+                const auto a_pos = coin_control.GetSelectionPos(a.outpoint);
+                const auto b_pos = coin_control.GetSelectionPos(b.outpoint);
+
+                if (a_pos.has_value() && b_pos.has_value()) {
+                    return a_pos.value() < b_pos.value();
+                }
+                if (a_pos.has_value() && !b_pos.has_value()) {
+                    return true;
+                }
+                return false;
+            });
+    }
+
+    // The sequence number is non-final so anti-fee-sniping locktime works.
+    // MAX_BIP125_RBF_SEQUENCE additionally enables opt-in BIP125 replacement.
+    bool use_anti_fee_sniping = true;
+    const uint32_t default_sequence{
+        coin_control.m_signal_bip125_rbf.value_or(wallet.m_signal_rbf)
+            ? MAX_BIP125_RBF_SEQUENCE
+            : CTxIn::MAX_SEQUENCE_NONFINAL};
+
+    txNew.vin.reserve(selected_coins.size());
+
+    for (const auto& coin : selected_coins) {
+        const std::optional<uint32_t> sequence =
+            coin_control.GetSequence(coin.outpoint);
+
+        if (sequence) {
+            // A caller-provided sequence must not be overwritten by
+            // anti-fee-sniping locktime behavior.
+            use_anti_fee_sniping = false;
+        }
+
+        txNew.vin.emplace_back(
+            coin.outpoint,
+            CScript{},
+            sequence.value_or(default_sequence));
+
+        const auto scripts = coin_control.GetScripts(coin.outpoint);
+        if (scripts.first) {
+            txNew.vin.back().scriptSig = *scripts.first;
+        }
+        if (scripts.second) {
+            txNew.vin.back().scriptWitness = *scripts.second;
+        }
+    }
+
+    if (coin_control.m_locktime) {
+        txNew.nLockTime = coin_control.m_locktime.value();
+        use_anti_fee_sniping = false;
+    }
+
+    if (use_anti_fee_sniping) {
+        DiscourageFeeSniping(txNew, rng_fast, wallet.chain(), wallet.GetLastBlockHash(), wallet.GetLastBlockHeight());
+    }
+
+    // Preserve SCH's deterministic BIP69 input-order option.
+    if (sort_bip69) {
+        std::sort(txNew.vin.begin(), txNew.vin.end(), CompareInputBIP69());
+    }
 
     // Calculate the transaction fee
     int nBytes = CalculateMaximumSignedTxSize(CTransaction(txNew), &wallet, &coin_control);
@@ -1070,7 +1147,7 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
               feeCalc.est.fail.start, feeCalc.est.fail.end,
               (feeCalc.est.fail.totalConfirmed + feeCalc.est.fail.inMempool + feeCalc.est.fail.leftMempool) > 0.0 ? 100 * feeCalc.est.fail.withinTarget / (feeCalc.est.fail.totalConfirmed + feeCalc.est.fail.inMempool + feeCalc.est.fail.leftMempool) : 0.0,
               feeCalc.est.fail.withinTarget, feeCalc.est.fail.totalConfirmed, feeCalc.est.fail.inMempool, feeCalc.est.fail.leftMempool);
-    return CreatedTransactionResult(tx, current_fee, nChangePosInOut, feeCalc);
+    return CreatedTransactionResult(tx, current_fee, nChangePosInOut, feeCalc, stake_delegation_voided);
 }
 
 util::Result<CreatedTransactionResult> CreateTransaction(
@@ -1151,18 +1228,25 @@ bool FundTransaction(CWallet& wallet, CMutableTransaction& tx, CAmount& nFeeRet,
     }
     wallet.chain().findCoins(coins);
 
+    coinControl.m_locktime = tx.nLockTime;
+
     for (const CTxIn& txin : tx.vin) {
         const auto& outPoint = txin.prevout;
-        if (wallet.IsMine(outPoint)) {
-            // The input was found in the wallet, so select as internal
-            coinControl.Select(outPoint);
-        } else if (coins[outPoint].out.IsNull()) {
-            error = _("Unable to find UTXO for external input");
-            return false;
-        } else {
-            // The input was not in the wallet, but is in the UTXO set, so select as external
-            coinControl.SelectExternal(outPoint, coins[outPoint].out);
+        PreselectedInput& preset_txin = coinControl.Select(outPoint);
+
+        if (!wallet.IsMine(outPoint)) {
+            if (coins[outPoint].out.IsNull()) {
+                error = _("Unable to find UTXO for external input");
+                return false;
+            }
+
+            // The input was not in the wallet, but is in the UTXO set.
+            preset_txin.SetTxOut(coins[outPoint].out);
         }
+
+        preset_txin.SetSequence(txin.nSequence);
+        preset_txin.SetScriptSig(txin.scriptSig);
+        preset_txin.SetScriptWitness(txin.scriptWitness);
     }
 
     auto res = CreateTransaction(wallet, vecSend, nChangePosInOut, coinControl, /*sign=*/false, tx.vExtraPayload.size());
@@ -1200,23 +1284,4 @@ bool FundTransaction(CWallet& wallet, CMutableTransaction& tx, CAmount& nFeeRet,
     return true;
 }
 
-bool GenBudgetSystemCollateralTx(CWallet& wallet, CTransactionRef& tx, uint256 hash, CAmount amount, const COutPoint& outpoint)
-{
-    const CScript scriptChange{CScript() << OP_RETURN << ToByteVector(hash)};
-    const std::vector<CRecipient> vecSend{{scriptChange, amount, false}};
-
-    CCoinControl coinControl;
-    if (!outpoint.IsNull()) {
-        coinControl.Select(outpoint);
-        coinControl.m_allow_other_inputs = false;
-    }
-
-    auto res{CreateTransaction(wallet, vecSend, RANDOM_CHANGE_POSITION, coinControl)};
-    if (!res) {
-        wallet.WalletLogPrintf("%s -- Error: %s\n", __func__, util::ErrorString(res).original);
-        return false;
-    }
-    tx = res->tx;
-    return true;
-}
 } // namespace wallet

@@ -22,8 +22,7 @@
 CSimplifiedMNListEntry::CSimplifiedMNListEntry(const uint256& proreg_tx_hash, const uint256& confirmed_hash,
                                                const std::shared_ptr<NetInfoInterface>& net_info,
                                                const CBLSLazyPublicKey& pubkey_operator, const CKeyID& keyid_voting,
-                                               bool is_valid, uint16_t platform_http_port,
-                                               const uint160& platform_node_id, const CScript& script_payout,
+                                               bool is_valid, const CScript& script_payout,
                                                const MasternodePayoutShares& payouts_in, const CollateralShares& shares_in,
                                                const CScript& script_operator_payout, uint16_t version, MnType type) :
     proRegTxHash(proreg_tx_hash),
@@ -32,8 +31,6 @@ CSimplifiedMNListEntry::CSimplifiedMNListEntry(const uint256& proreg_tx_hash, co
     pubKeyOperator(pubkey_operator),
     keyIDVoting(keyid_voting),
     isValid(is_valid),
-    platformHTTPPort(platform_http_port),
-    platformNodeID(platform_node_id),
     scriptPayout(script_payout),
     payouts(payouts_in),
     shares(shares_in),
@@ -63,12 +60,10 @@ std::string CSimplifiedMNListEntry::ToString() const
     }
 
     return strprintf("CSimplifiedMNListEntry(nVersion=%d, nType=%d, proRegTxHash=%s, confirmedHash=%s, netInfo=%s, "
-                     "pubKeyOperator=%s, votingAddress=%s, isValid=%d, payoutAddress=%s, operatorPayoutAddress=%s, "
-                     "platformNodeID=%s%s)\n",
+                     "pubKeyOperator=%s, votingAddress=%s, isValid=%d, payoutAddress=%s, operatorPayoutAddress=%s)\n",
                      nVersion, std23::to_underlying(nType), proRegTxHash.ToString(), confirmedHash.ToString(),
                      netInfo->ToString(), pubKeyOperator.ToString(), EncodeDestination(PKHash(keyIDVoting)), isValid,
-                     payoutAddress, operatorPayoutAddress, platformNodeID.ToString(),
-                     (nVersion >= ProTxVersion::ExtAddr ? "" : strprintf(", platformHTTPPort=%d", platformHTTPPort)));
+                     payoutAddress, operatorPayoutAddress);
 }
 
 CSimplifiedMNList::CSimplifiedMNList(std::vector<std::unique_ptr<CSimplifiedMNListEntry>>&& smlEntries) :

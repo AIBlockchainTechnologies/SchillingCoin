@@ -9,17 +9,18 @@
 
 #include <keystore.h>
 #include <script/script.h>
+#include <script/solver.h>
 #include <script/standard.h>
 
 #include <vector>
 
 namespace {
 
-unsigned int HaveKeys(const std::vector<valtype>& pubkeys, const CKeyStore& keystore)
+unsigned int HaveKeys(const std::vector<std::vector<unsigned char>>& pubkeys, const CKeyStore& keystore)
 {
     unsigned int result{0};
 
-    for (const valtype& pubkey : pubkeys) {
+    for (const std::vector<unsigned char>& pubkey : pubkeys) {
         const CKeyID key_id{CPubKey(pubkey).GetID()};
         if (keystore.HaveKey(key_id)) {
             ++result;
@@ -31,14 +32,23 @@ unsigned int HaveKeys(const std::vector<valtype>& pubkeys, const CKeyStore& keys
 
 } // namespace
 
-isminetype IsMine(const CKeyStore& keystore, const CTxDestination& dest)
+wallet::isminetype IsMine(const CKeyStore& keystore, const CTxDestination& destination)
 {
-    return IsMine(keystore, GetScriptForDestination(dest));
+    return IsMine(keystore, GetScriptForDestination(destination));
 }
 
-isminetype IsMine(const CKeyStore& keystore, const CScript& script_pub_key)
+wallet::isminetype IsMine(const CKeyStore& keystore, const CScript& script_pub_key)
 {
-    std::vector<valtype> solutions;
+    if (keystore.HaveWatchOnly(script_pub_key)) {
+        return script_pub_key.IsPayToColdStaking()
+            ? wallet::ISMINE_WATCH_COLDSTAKE
+            : wallet::ISMINE_WATCH_ONLY_;
+    }
+    if (keystore.HaveMultiSig(script_pub_key)) {
+        return wallet::ISMINE_MULTISIG;
+    }
+
+    std::vector<std::vector<unsigned char>> solutions;
     const TxoutType which_type{Solver(script_pub_key, solutions)};
 
     CKeyID key_id;
@@ -55,24 +65,23 @@ isminetype IsMine(const CKeyStore& keystore, const CScript& script_pub_key)
     case TxoutType::PUBKEY:
         key_id = CPubKey(solutions[0]).GetID();
         if (keystore.HaveKey(key_id)) {
-            return ISMINE_SPENDABLE;
+            return wallet::ISMINE_SPENDABLE;
         }
         break;
 
     case TxoutType::PUBKEYHASH:
         key_id = CKeyID(uint160(solutions[0]));
         if (keystore.HaveKey(key_id)) {
-            return ISMINE_SPENDABLE;
+            return wallet::ISMINE_SPENDABLE;
         }
         break;
 
     case TxoutType::SCRIPTHASH: {
         const CScriptID script_id{uint160(solutions[0])};
         CScript subscript;
-
         if (keystore.GetCScript(script_id, subscript)) {
-            const isminetype result{IsMine(keystore, subscript)};
-            if (result != ISMINE_NO) {
+            const wallet::isminetype result{IsMine(keystore, subscript)};
+            if (result != wallet::ISMINE_NO) {
                 return result;
             }
         }
@@ -83,30 +92,22 @@ isminetype IsMine(const CKeyStore& keystore, const CScript& script_pub_key)
         const CKeyID staking_key_id{uint160(solutions[0])};
         const CKeyID spending_key_id{uint160(solutions[1])};
 
-        const bool staking_key_is_mine{keystore.HaveKey(staking_key_id)};
-        const bool spending_key_is_mine{keystore.HaveKey(spending_key_id)};
-
-        if (spending_key_is_mine) {
-            // Match PIVX ownership precedence: the spending-key
-            // classification wins when both P2CS keys are present.
-            return ISMINE_SPENDABLE_DELEGATED;
+        if (keystore.HaveKey(spending_key_id)) {
+            return wallet::ISMINE_SPENDABLE_DELEGATED;
         }
-
-        if (staking_key_is_mine) {
-            return ISMINE_COLD;
+        if (keystore.HaveKey(staking_key_id)) {
+            return wallet::ISMINE_COLD;
         }
-
         break;
     }
 
     case TxoutType::MULTISIG: {
-        const std::vector<valtype> keys{
+        const std::vector<std::vector<unsigned char>> keys{
             solutions.begin() + 1,
             solutions.end() - 1
         };
-
         if (HaveKeys(keys, keystore) == keys.size()) {
-            return ISMINE_SPENDABLE;
+            return wallet::ISMINE_SPENDABLE;
         }
         break;
     }
@@ -114,9 +115,12 @@ isminetype IsMine(const CKeyStore& keystore, const CScript& script_pub_key)
 
     if (keystore.HaveWatchOnly(script_pub_key)) {
         return which_type == TxoutType::COLDSTAKE
-            ? ISMINE_WATCH_COLDSTAKE
-            : ISMINE_WATCH_ONLY_;
+            ? wallet::ISMINE_WATCH_COLDSTAKE
+            : wallet::ISMINE_WATCH_ONLY_;
+    }
+    if (keystore.HaveMultiSig(script_pub_key)) {
+        return wallet::ISMINE_MULTISIG;
     }
 
-    return ISMINE_NO;
+    return wallet::ISMINE_NO;
 }

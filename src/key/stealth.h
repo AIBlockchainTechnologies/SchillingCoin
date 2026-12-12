@@ -1,14 +1,16 @@
 // Copyright (c) 2014 The ShadowCoin developers
 // Copyright (c) 2017-2020 The Particl Core developers
+// Copyright (c) 2026 The SchillingCoin developers
 // Distributed under the MIT/X11 software license, see the accompanying
 // file license.txt or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef PARTICL_KEY_STEALTH_H
-#define PARTICL_KEY_STEALTH_H
+#ifndef SCHILLINGCOIN_KEY_STEALTH_H
+#define SCHILLINGCOIN_KEY_STEALTH_H
 
 #include <key.h>
 #include <key/types.h>
 
+#include <array>
 #include <stdint.h>
 #include <stdio.h>
 #include <string>
@@ -113,9 +115,9 @@ public:
         s >> fHaveScanSecret;
 
         if (fHaveScanSecret) {
-            scan_secret.MakeKeyData();
-            s.read(AsWritableBytes(Span{(char*)scan_secret.begin(), EC_SECRET_SIZE}));
-            scan_secret.SetFlags(true);
+            std::array<unsigned char, EC_SECRET_SIZE> secret{};
+            s.read(AsWritableBytes(Span{reinterpret_cast<char*>(secret.data()), secret.size()}));
+            scan_secret.Set(secret.begin(), secret.end(), true);
 
             // Only derive spend_secret_id if also have the scan secret.
             if (spend_pubkey.size() == EC_COMPRESSED_SIZE) { // TODO: won't work for multiple spend pubkeys
@@ -158,5 +160,4 @@ void ECC_Stop_Stealth();
 } // namespace particl
 
 
-#endif // PARTICL_KEY_STEALTH_H
-
+#endif // SCHILLINGCOIN_KEY_STEALTH_H

@@ -32,6 +32,7 @@
 #include "wallet/transaction.h"
 #include "wallet/types.h"
 #include "wallet/walletdb.h"
+#include "wallet/walletutil.h"
 
 #include <algorithm>
 #include <atomic>
@@ -127,6 +128,12 @@ class CWalletTx;
 class Chainstate;
 class WalletRescanReserver;
 
+namespace interfaces {
+class Wallet;
+} // namespace interfaces
+
+using LoadWalletFn = std::function<void(std::unique_ptr<interfaces::Wallet> wallet)>;
+
 /** (client) version numbers for particular wallet features */
 enum WalletFeature {
     FEATURE_BASE = 10500, // the earliest version new wallets supports (only useful for getinfo's clientversion output)
@@ -140,6 +147,15 @@ enum WalletFeature {
 
     FEATURE_LATEST = FEATURE_PRE_SPLIT_KEYPOOL
 };
+
+static constexpr uint64_t KNOWN_WALLET_FLAGS =
+      wallet::WALLET_FLAG_AVOID_REUSE
+    | wallet::WALLET_FLAG_KEY_ORIGIN_METADATA
+    | wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS
+    | wallet::WALLET_FLAG_BLANK_WALLET;
+
+static constexpr uint64_t MUTABLE_WALLET_FLAGS =
+      wallet::WALLET_FLAG_AVOID_REUSE;
 
 enum AvailableCoinsType {
     ALL_COINS = 1,
@@ -365,6 +381,9 @@ private:
     //! ScriptPubKey manager
     std::unique_ptr<ScriptPubKeyMan> m_spk_man = MakeUnique<ScriptPubKeyMan>(this);
 
+    //! Wallet behavior and capability flags persisted in wallet.dat.
+    uint64_t m_wallet_flags{0};
+
     //! the current wallet version: clients below this version are not able to load the wallet
     int nWalletVersion;
 
@@ -415,6 +434,7 @@ public:
 
     /* SPKM Helpers */
     const CKeyingMaterial& GetEncryptionKey() const;
+    bool WithEncryptionKey(std::function<bool(const CKeyingMaterial&)> cb) const;
     bool HasEncryptionKeys() const;
 
     //TODO move to private after createwalletfromfile has been backported
@@ -516,6 +536,13 @@ public:
     /** Get a name for this wallet for logging/debugging purposes.
      */
     const std::string& GetName() const { return m_name; }
+
+    /** Returns a bracketed wallet name for logging and debugging. */
+    std::string GetDisplayName() const
+    {
+        const std::string wallet_name = GetName().empty() ? "default wallet" : GetName();
+        return strprintf("[%s]", wallet_name);
+    }
 
     /** Construct wallet with specified name and database implementation. */
     CWallet(interfaces::Chain* chain, const std::string& name, std::unique_ptr<WalletDatabase> database)
@@ -723,8 +750,11 @@ public:
     bool ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase, const SecureString& strNewWalletPassphrase);
     bool EncryptWallet(const SecureString& strWalletPassphrase);
 
+    void UpdateProgress(const std::string& title, int nProgress);
+
     std::vector<CKeyID> GetAffectedKeys(const CScript& spk);
     void GetKeyBirthTimes(std::map<CKeyID, int64_t>& mapKeyBirth) const;
+    unsigned int ComputeTimeSmart(const CWalletTx& wtx, bool rescanning_old_block) const;
 
     /**
      * Increment the next transaction order id
@@ -732,10 +762,25 @@ public:
      */
     int64_t IncOrderPosNext(WalletBatch* batch = nullptr);
 
+    //! Clear derived-wallet balance and staking caches after wallet state changes.
+    virtual void ClearCachedBalances() {}
+
     void MarkDirty();
 
-    bool AddToWallet(const CWalletTx& wtxIn,
-    bool fFromLoadWallet, WalletBatch* batch);
+    //! Callback for updating transaction metadata in mapWallet.
+    //!
+    //! @param wtx - reference to mapWallet transaction to update
+    //! @param new_tx - true if wtx is newly inserted, false if it previously existed
+    //!
+    //! @return true if wtx is changed and needs to be saved to disk, otherwise false
+    using UpdateWalletTxFn = std::function<bool(CWalletTx& wtx, bool new_tx)>;
+
+    /**
+     * Add the transaction to the wallet, wrapping it up inside a CWalletTx.
+     * @return the recently added wtx pointer or nullptr if there was a db write error.
+     */
+    CWalletTx* AddToWallet(CTransactionRef tx, const TxState& state, const UpdateWalletTxFn& update_wtx = nullptr, bool fFlushOnClose = true, bool rescanning_old_block = false);
+    virtual bool LoadToWallet(const uint256& hash, const UpdateWalletTxFn& fill_wtx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     void SyncTransaction(const CTransactionRef& tx, const SyncTxState& state, bool update_tx = true, bool rescanning_old_block = false) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     virtual bool AddToWalletIfInvolvingMe(const CTransactionRef& tx, const SyncTxState& state, bool fUpdate, bool rescanning_old_block) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
@@ -756,8 +801,10 @@ public:
     void ReacceptWalletTransactions(bool fFirstLoad = false);
     void ResendWalletTransactions();
 
+    bool SubmitTxMemoryPoolAndRelay(CWalletTx& wtx, std::string& err_string, bool relay) const
+        EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
     CAmount loopTxsBalance(std::function<void(const uint256&, const CWalletTx&, CAmount&)>method) const;
-    CAmount GetBalance() const;
     CAmount GetColdStakingBalance() const;  // delegated coins for which we have the staking key
     CAmount GetImmatureColdStakingBalance() const;
     CAmount GetStakingBalance(const bool fIncludeColdStaking = true) const;
@@ -773,7 +820,13 @@ public:
     CAmount GetLockedWatchOnlyBalance() const;
     bool CreateTransaction(const std::vector<std::pair<CScript, CAmount> >& vecSend, CWalletTx& wtxNew, CReserveKey& reservekey, CAmount& nFeeRet, std::string& strFailReason, const CCoinControl* coinControl = NULL, AvailableCoinsType coin_type = ALL_COINS, bool useIX = false, CAmount nFeePay = 0, bool fIncludeDelegated = false);
     bool CreateTransaction(CScript scriptPubKey, const CAmount& nValue, CWalletTx& wtxNew, CReserveKey& reservekey, CAmount& nFeeRet, std::string& strFailReason, const CCoinControl* coinControl = NULL, AvailableCoinsType coin_type = ALL_COINS, bool useIX = false, CAmount nFeePay = 0, bool fIncludeDelegated = false);
+
+    void CommitTransaction(CTransactionRef tx, mapValue_t mapValue, std::vector<std::pair<std::string, std::string>> orderForm);
     bool CommitTransaction(CWalletTx& wtxNew, CReserveKey& reservekey, std::string strCommand = "tx");
+
+    /** Updates the wallet birth time if time is older than the current value. */
+    void MaybeUpdateBirthTime(int64_t time);
+
     bool AddAccountingEntry(const CAccountingEntry&, WalletBatch& batch);
     bool CreateCoinStake(Chainstate& chainstate, const CBlockIndex* pindexPrev, unsigned int nBits, CMutableTransaction& txNew, int64_t& nTxNewTime, std::vector<CStakeableOutput>* availableCoins, bool stopOnNewBlock);
     bool SignCoinStake(CMutableTransaction& txNew) const;
@@ -816,14 +869,13 @@ public:
     DBErrors LoadWallet(bool& fFirstRunRet);
     DBErrors ZapWalletTx(std::vector<CWalletTx>& vWtx);
 
-    static std::string ParseIntoAddress(const CTxDestination& dest, const std::string& purpose);
+    bool SetAddressBookWithDB(WalletBatch& batch, const CTxDestination& address, const std::string& strName, const std::optional<AddressPurpose>& purpose, bool fBech32 = false);
+    virtual bool SetAddressBook(const CTxDestination& address, const std::string& strName, const std::optional<AddressPurpose>& purpose, bool fBech32 = false);
+    bool DelAddressBook(const CTxDestination& address);
+    virtual bool DelAddressBookWithDB(WalletBatch& batch, const CTxDestination& address);
 
-    bool SetAddressBook(const CTxDestination& address, const std::string& strName, const std::string& purpose);
-    bool DelAddressBook(const CTxDestination& address, const CChainParams::Base58Type addrType = CChainParams::PUBKEY_ADDRESS);
     bool HasAddressBook(const CTxDestination& address) const;
     bool HasDelegator(const CTxOut& out) const;
-
-    std::string purposeForAddress(const CTxDestination& address) const;
 
     bool NewKeyPool();
     bool UpdatedTransaction(const uint256& hashTx);
@@ -834,6 +886,14 @@ public:
 
     //! signify that a particular wallet feature is now used. this may change nWalletVersion and nWalletMaxVersion if those are lower
     bool SetMinVersion(enum WalletFeature, WalletBatch* batchIn = nullptr, bool fExplicit = false);
+
+    void SetWalletFlag(uint64_t flags);
+    void UnsetWalletFlag(uint64_t flag);
+    void UnsetWalletFlagWithDB(WalletBatch& batch, uint64_t flag);
+    void UnsetBlankWalletFlag(WalletBatch& batch);
+    bool IsWalletFlagSet(uint64_t flag) const;
+    bool LoadWalletFlags(uint64_t flags);
+    void InitWalletFlags(uint64_t flags);
 
     //! change which version we're allowed to upgrade to (note that this does not immediately imply upgrading to that format)
     bool SetMaxVersion(int nVersion);
@@ -881,15 +941,20 @@ public:
 
     /**
      * Address book entry changed.
-     * @note called with lock cs_wallet held.
+     * @note called without lock cs_wallet held.
      */
-    boost::signals2::signal<void(CWallet* wallet, const CTxDestination& address, const std::string& label, bool isMine, const std::string& purpose, ChangeType status)> NotifyAddressBookChanged;
+    boost::signals2::signal<void(const CTxDestination& address,
+                                 const std::string& label,
+                                 bool isMine,
+                                 AddressPurpose purpose,
+                                 const std::string& path,
+                                 ChangeType status)> NotifyAddressBookChanged;
 
     /**
      * Wallet transaction added, removed or updated.
      * @note called with lock cs_wallet held.
      */
-    boost::signals2::signal<void(CWallet* wallet, const uint256& hashTx, ChangeType status)> NotifyTransactionChanged;
+    boost::signals2::signal<void(const Txid& hashTx, ChangeType status)> NotifyTransactionChanged;
 
     /** Show progress e.g. for rescan */
     boost::signals2::signal<void(const std::string& title, int nProgress)> ShowProgress;
@@ -905,6 +970,8 @@ public:
 
     /** Receive address changed */
     boost::signals2::signal<void()> NotifyReceiveAddressChanged;
+
+    virtual void TransactionAddedToWallet(const CTransactionRef& ptx) {}
 };
 
 /** A key allocated from the key pool. */
@@ -936,194 +1003,6 @@ public:
 };
 
 typedef std::map<std::string, std::string> mapValue_t;
-
-static void ReadOrderPos(int64_t& nOrderPos, mapValue_t& mapValue)
-{
-    if (!mapValue.count("n")) {
-        nOrderPos = -1; // TODO: calculate elsewhere
-        return;
-    }
-    nOrderPos = LocaleIndependentAtoi<int64_t>(mapValue["n"]);
-}
-
-static void WriteOrderPos(const int64_t& nOrderPos, mapValue_t& mapValue)
-{
-    if (nOrderPos == -1)
-        return;
-    mapValue["n"] = util::ToString(nOrderPos);
-}
-
-/**
- * A transaction with a bunch of additional info that only the owner cares about.
- * It includes any unrecorded transactions needed to link it back to the block chain.
- */
-class CWalletTx : public CMerkleTx
-{
-private:
-    const CWallet* pwallet;
-
-public:
-    mapValue_t mapValue;
-    std::vector<std::pair<std::string, std::string> > vOrderForm;
-    unsigned int fTimeReceivedIsTxTime;
-    unsigned int nTimeReceived; //! time received by this node
-    /**
-     * Stable timestamp representing the block time, for a transaction included in a block,
-     * or else the time when the transaction was received if it isn't yet part of a block.
-     */
-    unsigned int nTimeSmart;
-    char fFromMe;
-    std::string strFromAccount;
-    int64_t nOrderPos; //! position in ordered transaction list
-
-    // memory only
-    mutable bool fDebitCached;
-    mutable bool fCreditCached;
-    mutable bool fImmatureCreditCached;
-    mutable bool fAvailableCreditCached;
-    mutable bool fWatchDebitCached;
-    mutable bool fWatchCreditCached;
-    mutable bool fImmatureWatchCreditCached;
-    mutable bool fAvailableWatchCreditCached;
-    mutable bool fChangeCached;
-    mutable bool fColdDebitCached;
-    mutable bool fColdCreditCached;
-    mutable bool fDelegatedDebitCached;
-    mutable bool fDelegatedCreditCached;
-    mutable bool fStakeDelegationVoided;
-    mutable CAmount nDebitCached;
-    mutable CAmount nCreditCached;
-    mutable CAmount nImmatureCreditCached;
-    mutable CAmount nAvailableCreditCached;
-    mutable CAmount nWatchDebitCached;
-    mutable CAmount nWatchCreditCached;
-    mutable CAmount nImmatureWatchCreditCached;
-    mutable CAmount nAvailableWatchCreditCached;
-    mutable CAmount nChangeCached;
-    mutable CAmount nColdDebitCached;
-    mutable CAmount nColdCreditCached;
-    mutable CAmount nDelegatedDebitCached;
-    mutable CAmount nDelegatedCreditCached;
-
-    CWalletTx();
-    CWalletTx(const CWallet* pwalletIn);
-    CWalletTx(const CWallet* pwalletIn, const CMerkleTx& txIn);
-    CWalletTx(const CWallet* pwalletIn, const CTransaction& txIn);
-    void Init(const CWallet* pwalletIn);
-
-    SERIALIZE_METHODS(CWalletTx, obj)
-    {
-        SER_READ(obj,
-            obj.Init(NULL);
-        );
-
-        char fSpent = false;
-        mapValue_t mapValue = obj.mapValue;
-
-        SER_WRITE(obj,
-            mapValue["fromaccount"] = obj.strFromAccount;
-
-            WriteOrderPos(obj.nOrderPos, mapValue);
-
-            if (obj.nTimeSmart) {
-                mapValue["timesmart"] = strprintf("%u", obj.nTimeSmart);
-            }
-        );
-
-        READWRITE(AsBase<CMerkleTx>(obj));
-
-        std::vector<CMerkleTx> vUnused; //! Used to be vtxPrev
-
-        READWRITE(
-            vUnused,
-            mapValue,
-            obj.vOrderForm,
-            obj.fTimeReceivedIsTxTime,
-            obj.nTimeReceived,
-            obj.fFromMe,
-            fSpent);
-
-        SER_READ(obj,
-            obj.strFromAccount = mapValue["fromaccount"];
-
-            ReadOrderPos(obj.nOrderPos, mapValue);
-
-            obj.nTimeSmart =
-                mapValue.count("timesmart")
-                    ? static_cast<unsigned int>(LocaleIndependentAtoi<int64_t>(mapValue["timesmart"]))
-                    : 0;
-        );
-
-        mapValue.erase("fromaccount");
-        mapValue.erase("version");
-        mapValue.erase("spent");
-        mapValue.erase("n");
-        mapValue.erase("timesmart");
-
-        SER_READ(obj,
-            obj.mapValue = std::move(mapValue);
-        );
-    }
-
-    //! make sure balances are recalculated
-    void MarkDirty();
-
-    void BindWallet(CWallet* pwalletIn);
-    //! checks whether a tx has P2CS inputs or not
-    bool HasP2CSInputs() const;
-
-    int GetDepthAndMempool(bool& fConflicted) const;
-
-    //! filter decides which addresses will count towards the debit
-    CAmount GetDebit(const isminefilter& filter) const;
-    CAmount GetCredit(const isminefilter& filter) const;
-    CAmount GetUnspentCredit(const isminefilter& filter) const;
-    CAmount GetImmatureCredit(bool fUseCache = true, const isminefilter& filter = ISMINE_SPENDABLE_ALL) const;
-    CAmount GetAvailableCredit(bool fUseCache = true) const;
-    // Return sum of unlocked coins
-    CAmount GetUnlockedCredit() const;
-    // Return sum of unlocked coins
-    CAmount GetLockedCredit() const;
-    CAmount GetImmatureWatchOnlyCredit(const bool& fUseCache = true) const;
-    CAmount GetAvailableWatchOnlyCredit(const bool& fUseCache = true) const;
-    CAmount GetLockedWatchOnlyCredit() const;
-    CAmount GetChange() const;
-
-    // Cold staking contracts credit/debit
-    CAmount GetColdStakingCredit(bool fUseCache = true) const;
-    CAmount GetColdStakingDebit(bool fUseCache = true) const;
-    CAmount GetStakeDelegationCredit(bool fUseCache = true) const;
-    CAmount GetStakeDelegationDebit(bool fUseCache = true) const;
-
-    // Helper method to update the amount and cacheFlag.
-    CAmount UpdateAmount(CAmount& amountToUpdate, bool& cacheFlagToUpdate, bool fUseCache, isminetype mimeType, bool fCredit = true) const;
-
-    void GetAmounts(std::list<COutputEntry>& listReceived,
-        std::list<COutputEntry>& listSent,
-        CAmount& nFee,
-        std::string& strSentAccount,
-        const isminefilter& filter) const;
-
-    void GetAccountAmounts(const std::string& strAccount, CAmount& nReceived, CAmount& nSent, CAmount& nFee, const isminefilter& filter) const;
-
-    bool IsFromMe(const isminefilter& filter) const;
-
-    bool InMempool() const;
-
-    // True if only scriptSigs are different
-    bool IsEquivalentTo(const CWalletTx& tx) const;
-
-    bool IsTrusted() const;
-    bool IsTrusted(int& nDepth, bool& fConflicted) const;
-
-    bool WriteToDisk(WalletBatch* batch);
-
-    int64_t GetTxTime() const;
-    void UpdateTimeSmart();
-    int GetRequestCount() const;
-    void RelayWalletTransaction(std::string strCommand = "tx");
-    std::set<uint256> GetConflicts() const;
-};
 
 class CStakeableOutput
 {

@@ -9,22 +9,31 @@
 #define SCHILLINGCOIN_QT_WALLETMODEL_H
 
 #include "askpassphrasedialog.h"
-#include "walletmodeltransaction.h"
+#include "interfaces/wallet.h"
 #include "operationresult.h"
 #include "support/allocators/secure.h"
 #include "support/allocators/zeroafterfree.h"
 #include "wallet/wallet.h"
+#include "walletmodeltransaction.h"
 
 #include <map>
+#include <memory>
 #include <vector>
+
 #include <QObject>
-#include <boost/signals2/connection.hpp>
 
 class AddressTableModel;
+class ClientModel;
 class OptionsModel;
+class PlatformStyle;
 class RecentRequestsTableModel;
 class TransactionTableModel;
 class WalletModelTransaction;
+
+namespace interfaces {
+class Handler;
+class Wallet;
+} // namespace interfaces
 
 class CCoinControl;
 class CKeyID;
@@ -93,8 +102,10 @@ class WalletModel : public QObject
     Q_OBJECT
 
 public:
-    explicit WalletModel(CWallet* wallet, OptionsModel* optionsModel, QObject* parent = 0);
+    explicit WalletModel(std::unique_ptr<interfaces::Wallet> wallet, ClientModel& client_model, const PlatformStyle* platformStyle, QObject* parent = nullptr);
     ~WalletModel();
+
+    interfaces::Wallet& wallet() const { return *m_wallet; }
 
     enum StatusCode // Returned by sendCoins
     {
@@ -279,7 +290,19 @@ public:
     bool hdEnabled() const;
 
 private:
-    CWallet* wallet;
+    std::unique_ptr<interfaces::Wallet> m_wallet;
+    std::unique_ptr<interfaces::Handler> m_handler_unload;
+    std::unique_ptr<interfaces::Handler> m_handler_status_changed;
+    std::unique_ptr<interfaces::Handler> m_handler_address_book_changed;
+    std::unique_ptr<interfaces::Handler> m_handler_transaction_changed;
+    std::unique_ptr<interfaces::Handler> m_handler_show_progress;
+    std::unique_ptr<interfaces::Handler> m_handler_watch_only_changed;
+    std::unique_ptr<interfaces::Handler> m_handler_multisig_changed;
+    std::unique_ptr<interfaces::Handler> m_handler_can_get_addrs_changed;
+
+    ClientModel* m_client_model;
+    const PlatformStyle* m_platform_style;
+
     bool fHaveWatchOnly;
     bool fHaveMultiSig;
     bool fForceCheckBalanceChanged;
@@ -313,9 +336,6 @@ private:
     void unsubscribeFromCoreSignals();
     Q_INVOKABLE void checkBalanceChanged();
 
-    // Stored connections for deterministic disconnect
-    boost::signals2::connection m_connNotifyAddressBookChanged;
-
 Q_SIGNALS:
     // Signal that balance in wallet changed
     void balanceChanged(const CAmount& balance, const CAmount& lockedBalance, const CAmount& unconfirmedBalance, const CAmount& immatureBalance,
@@ -340,6 +360,9 @@ Q_SIGNALS:
 
     // Show progress dialog e.g. for rescan
     void showProgress(const QString& title, int nProgress);
+
+    // Signal that wallet is about to be removed
+    void unload();
 
     // Watch-only address added
     void notifyWatchonlyChanged(bool fHaveWatchonly);

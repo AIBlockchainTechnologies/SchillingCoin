@@ -580,57 +580,6 @@ bool CHDWallet::LoadAddressBook(CHDWalletDB *pwdb)
     return true;
 }
 
-bool CHDWallet::LoadVoteTokens(CHDWalletDB *pwdb)
-{
-    LogPrint(BCLog::HDWALLET, "%s Loading vote tokens.\n", GetDisplayName());
-
-    vVoteTokens.clear();
-
-    std::vector<CVoteToken> vVoteTokensRead;
-
-    if (!pwdb->ReadVoteTokens(vVoteTokensRead)) {
-        return false;
-    }
-
-    int nBestHeight = m_last_block_processed_height > -1 ? GetLastBlockHeight() : 0;
-
-    for (const auto &v : vVoteTokensRead) {
-        if (v.nEnd > nBestHeight - 1000) { // 1000 block buffer in case of reorg etc
-            vVoteTokens.push_back(v);
-            if (LogAcceptCategory(BCLog::HDWALLET, BCLog::Level::Debug)) {
-                if ((v.nToken >> 16) < 1 ||
-                    (v.nToken & 0xFFFF) < 1) {
-                    WalletLogPrintf("Clearing vote from block %d to %d.\n",
-                        v.nStart, v.nEnd);
-                } else {
-                    WalletLogPrintf("Voting for option %u on proposal %u from block %d to %d.\n",
-                        v.nToken >> 16, v.nToken & 0xFFFF, v.nStart, v.nEnd);
-                }
-            }
-        }
-    }
-
-    return true;
-}
-
-bool CHDWallet::GetVote(int nHeight, uint32_t &token)
-{
-    for (auto i = vVoteTokens.crbegin(); i != vVoteTokens.crend(); ++i) {
-        if (i->nEnd < nHeight
-            || i->nStart > nHeight) {
-            continue;
-        }
-        if ((i->nToken >> 16) < 1
-            || (i->nToken & 0xFFFF) < 1) {
-            continue;
-        }
-        token = i->nToken;
-        return true;
-    }
-
-    return false;
-}
-
 bool CHDWallet::LoadTxRecords(CHDWalletDB *pwdb)
 {
     LogPrint(BCLog::HDWALLET, "Loading transaction records for %s.\n", GetName());
@@ -1340,7 +1289,6 @@ DBErrors CHDWallet::LoadWallet()
 
         LoadAddressBook(&wdb);
         LoadTxRecords(&wdb);
-        LoadVoteTokens(&wdb);
     }
 
     if (!pEKMaster) {
@@ -3315,7 +3263,7 @@ int CHDWallet::AddStandardInputs(CWalletTx &wtx, CTransactionRecord &rtx,
     wtx.fTimeReceivedIsTxTime = true;
     wtx.fFromMe = true;
     CMutableTransaction txNew;
-    txNew.version = PARTICL_TXN_VERSION;
+    txNew.version = SCHILLINGCOIN_TXN_VERSION;
     txNew.vout.clear();
 
     if (coin_control.m_locktime) {
@@ -3952,7 +3900,7 @@ int CHDWallet::AddBlindedInputs(CWalletTx &wtx, CTransactionRecord &rtx,
     wtx.fTimeReceivedIsTxTime = true;
     wtx.fFromMe = true;
     CMutableTransaction txNew;
-    txNew.version = PARTICL_TXN_VERSION;
+    txNew.version = SCHILLINGCOIN_TXN_VERSION;
     txNew.vout.clear();
 
     if (coinControl->m_locktime) {
@@ -4778,7 +4726,7 @@ int CHDWallet::AddAnonInputs(CWalletTx &wtx, CTransactionRecord &rtx,
     wtx.fTimeReceivedIsTxTime = true;
     wtx.fFromMe = true;
     CMutableTransaction txNew;
-    txNew.version = PARTICL_TXN_VERSION;
+    txNew.version = SCHILLINGCOIN_TXN_VERSION;
     txNew.vout.clear();
 
     txNew.nLockTime = 0;
@@ -5478,7 +5426,7 @@ void CHDWallet::RecursiveUpdateTxState(const uint256& tx_hash, const TryUpdating
                 nChangedRecords++;
 
                 if (update_state == TxUpdate::NOTIFY_CHANGED) {
-                    NotifyTransactionChanged(now, CT_UPDATED);
+                    NotifyTransactionChanged(Txid::FromUint256(now), CT_UPDATED);
                 }
             }
         } else
@@ -5500,7 +5448,7 @@ void CHDWallet::RecursiveUpdateTxState(const uint256& tx_hash, const TryUpdating
                 }
 
                 if (update_state == TxUpdate::NOTIFY_CHANGED) {
-                    NotifyTransactionChanged(wtx.GetHash(), CT_UPDATED);
+                    NotifyTransactionChanged(Txid::FromUint256(wtx.GetHash()), CT_UPDATED);
                 }
 
                 // If a transaction changes its tx state, that usually changes the balance
@@ -5572,7 +5520,7 @@ int CHDWallet::UnloadTransaction(const uint256 &hash)
         return 1;
     }
 
-    NotifyTransactionChanged(hash, CT_DELETED);
+    NotifyTransactionChanged(Txid::FromUint256(hash), CT_DELETED);
     return 0;
 }
 
@@ -5723,7 +5671,7 @@ int CHDWallet::ExtKeyNew32(CExtKey &out)
         }
     }
 
-    return out.IsValid() ? 0 : 1;
+    return out.key.IsValid() ? 0 : 1;
 }
 
 int CHDWallet::ExtKeyNew32(CExtKey &out, const char *sPassPhrase, int32_t nHash, const char *sSeed)
@@ -5744,16 +5692,16 @@ int CHDWallet::ExtKeyNew32(CExtKey &out, const char *sPassPhrase, int32_t nHash,
     CHMAC_SHA512((const uint8_t*)sSeed, nSeedLen).Write(data, 32).Finalize(data);
 
     out.SetKeyCode(data, &data[32]);
-    return out.IsValid() ? 0 : 1;
+    return out.key.IsValid() ? 0 : 1;
 }
 
 int CHDWallet::ExtKeyNew32(CExtKey &out, uint8_t *data, uint32_t lenData)
 {
     LogPrint(BCLog::HDWALLET, "%s %s\n", GetDisplayName(), __func__);
 
-    out.SetSeed(data, lenData);
+    out.SetSeed(MakeByteSpan(Span{data, lenData}));
 
-    return out.IsValid() ? 0 : 1;
+    return out.key.IsValid() ? 0 : 1;
 }
 
 int CHDWallet::ExtKeyImportLoose(CHDWalletDB *pwdb, CStoredExtKey &sekIn, CKeyID &idDerived, bool fBip44, bool fSaveBip44, std::optional<std::string> master_path_override)
@@ -8061,7 +8009,7 @@ bool CHDWallet::CommitTransaction(CWalletTx &wtxNew, CTransactionRecord &rtx, Tx
             if (it != mapWallet.end()) {
                 it->second.MarkDirty();
             }
-            NotifyTransactionChanged(txhash, CT_UPDATED);
+            NotifyTransactionChanged(Txid::FromUint256(txhash), CT_UPDATED);
         }
 
         // Get the inserted-CWalletTx from mapWallet so that the
@@ -8309,7 +8257,7 @@ bool CHDWallet::ProcessLockedBlindedOutputs()
 
     // Notify UI of updated transaction
     for (const auto &hash : setChanged) {
-        NotifyTransactionChanged(hash, CT_REPLACE);
+        NotifyTransactionChanged(Txid::FromUint256(hash), CT_REPLACE);
     }
 
     LogPrint(BCLog::HDWALLET, "%s %s: Expanded %u/%u output%s.\n", GetDisplayName(), __func__, nExpanded, nProcessed, nProcessed == 1 ? "" : "s");
@@ -9321,7 +9269,7 @@ bool CHDWallet::AddToRecord(CTransactionRecord &rtxIn, const CTransaction &tx, c
     }
 
     // Notify UI of new or updated transaction
-    NotifyTransactionChanged(txhash, fInsertedNew ? CT_NEW : CT_UPDATED);
+    NotifyTransactionChanged(Txid::FromUint256(txhash), fInsertedNew ? CT_NEW : CT_UPDATED);
 
 #if HAVE_SYSTEM
     // notify an external script when a wallet transaction comes in or is updated
@@ -10739,7 +10687,7 @@ bool CHDWallet::AbandonTransaction(const uint256 &hashTx)
                 rtx.nIndex = -1;
                 rtx.SetAbandoned();
                 walletdb.WriteTxRecord(now, rtx);
-                NotifyTransactionChanged(now, CT_UPDATED);
+                NotifyTransactionChanged(Txid::FromUint256(now), CT_UPDATED);
                 nChangedRecords++;
                 max_known_output = rtx.GetMaxVout();
             }
@@ -10762,7 +10710,7 @@ bool CHDWallet::AbandonTransaction(const uint256 &hashTx)
                 wtx.m_state = TxStateInactive{/*abandoned=*/true};
                 wtx.MarkDirty();
                 walletdb.WriteTx(wtx);
-                NotifyTransactionChanged(now, CT_UPDATED);
+                NotifyTransactionChanged(Txid::FromUint256(now), CT_UPDATED);
 
                 // If a transaction changes 'conflicted' state, that changes the balance
                 // available of the outputs it spends. So force those to be recomputed
@@ -11481,7 +11429,7 @@ bool CHDWallet::CreateCoinStake(unsigned int nBits, int64_t nTime, int nBlockHei
             txNew.vpout.clear();
 
             // Mark as coin stake transaction
-            txNew.version = PARTICL_TXN_VERSION;
+            txNew.version = SCHILLINGCOIN_TXN_VERSION;
             txNew.SetType(TXN_COINSTAKE);
 
             txNew.vin.push_back(CTxIn(pcoin.outpoint));
@@ -11493,15 +11441,6 @@ bool CHDWallet::CreateCoinStake(unsigned int nBits, int64_t nTime, int nBlockHei
             out0->vData.resize(4);
             uint32_t tmp = htole32_internal(nBlockHeight);
             memcpy(&out0->vData[0], &tmp, 4);
-
-            uint32_t voteToken = 0;
-            if (GetVote(nBlockHeight, voteToken)) {
-                size_t origSize = out0->vData.size();
-                out0->vData.resize(origSize + 5);
-                out0->vData[origSize] = DO_VOTE;
-                uint32_t tmp = htole32_internal(voteToken);
-                memcpy(&out0->vData[origSize+1], &tmp, 4);
-            }
 
             txNew.vpout.push_back(out0);
 
@@ -11804,7 +11743,7 @@ bool CHDWallet::SignBlock(node::CBlockTemplate *pblocktemplate, int nHeight, int
     CBlockIndex *pindexPrev = chain().getTip();
 
     CKey key;
-    pblock->nVersion = PARTICL_BLOCK_VERSION;
+    pblock->nVersion = SCHILLINGCOIN_BLOCK_VERSION;
     pblock->nBits = particl::GetNextTargetRequired(pindexPrev, consensusParams);
     if (LogAcceptCategory(BCLog::POS, BCLog::Level::Debug)) {
         WalletLogPrintf("%s, nBits %d\n", __func__, pblock->nBits);

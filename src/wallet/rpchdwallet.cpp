@@ -803,9 +803,8 @@ void ParseCoinControlOptions(const UniValue &obj, const CHDWallet *pwallet, CCoi
             std::vector<uint8_t> vScript = ParseHex(sChangeAddress);
             CScript script(vScript.begin(), vScript.end());
 
-            int64_t now = GetTime();
             TxoutType whichType;
-            if (IsStandard(script, std::nullopt, whichType, now)) {
+            if (IsStandard(script, std::nullopt, whichType)) {
                 coin_control.scriptChange = script;
                 fHaveScript = true;
             }
@@ -1741,7 +1740,7 @@ static UniValue extkeyimportinternal(const JSONRPCRequest &request, bool fGenesi
             throw JSONRPCError(RPC_MISC_ERROR, "MnemonicToSeed failed.");
         }
 
-        ekp.SetSeed(vSeed.data(), vSeed.size());
+        ekp.SetSeed(MakeByteSpan(vSeed));
     }
 
     CStoredExtKey sek;
@@ -7053,329 +7052,6 @@ static RPCHelpMan getkeyimage()
     };
 }
 
-static RPCHelpMan setvote()
-{
-    return RPCHelpMan{"setvote",
-                "\nSet voting token.\n"
-                "Wallet will include this token in staked blocks from height_start to height_end.\n"
-                "Set proposal and/or option to 0 to stop voting.\n"
-                "Set all parameters to 0 to clear all vote settings.\n"
-                "Vote includes the height_start and height_end blocks.\n"
-                "The last added option valid for the current chain height will be applied." +
-                HELP_REQUIRING_PASSPHRASE,
-                {
-                    {"proposal", RPCArg::Type::NUM, RPCArg::Optional::NO, "The proposal to vote on."},
-                    {"option", RPCArg::Type::NUM, RPCArg::Optional::NO, "The option to vote for."},
-                    {"height_start", RPCArg::Type::NUM, RPCArg::Optional::NO, "Start voting from this block height."},
-                    {"height_end", RPCArg::Type::NUM, RPCArg::Optional::NO, "Stop voting after this block height."},
-                },
-                RPCResult{
-                    RPCResult::Type::OBJ, "", "", {
-                        {RPCResult::Type::STR, "result", "Result."},
-                        {RPCResult::Type::NUM, "from_height", /*optional=*/true, "Block from (including)."},
-                        {RPCResult::Type::NUM, "to_height", /*optional=*/true, "Block to (including)."}
-                    }
-                },
-                RPCExamples{
-            HelpExampleCli("setvote", "1 1 1000 2000") +
-            "\nAs a JSON-RPC call\n"
-            + HelpExampleRpc("setvote", "1, 1, 1000, 2000")
-                },
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
-{
-    std::shared_ptr<CWallet> const wallet = GetWalletForJSONRPCRequest(request);
-    if (!wallet) return UniValue::VNULL;
-    CHDWallet *const pwallet = GetParticlWallet(wallet.get());
-
-    EnsureWalletIsUnlocked(pwallet);
-
-    // Make sure the results are valid at least up to the most recent block
-    // the user could have gotten from another RPC command prior to now
-    pwallet->BlockUntilSyncedToCurrentChain();
-
-    uint32_t issue = request.params[0].getInt<int>();
-    uint32_t option = request.params[1].getInt<int>();
-
-    if (issue > 0xFFFF) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "Proposal out of range.");
-    }
-    if (option > 0xFFFF) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "Option out of range.");
-    }
-
-    int nStartHeight = request.params[2].getInt<int>();
-    int nEndHeight = request.params[3].getInt<int>();
-
-    if (nEndHeight < nStartHeight && !(nEndHeight + nStartHeight + issue + option)) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "height_end must be after height_start.");
-    }
-
-    UniValue result(UniValue::VOBJ);
-    uint32_t voteToken = issue | (option << 16);
-
-    {
-        LOCK(pwallet->cs_wallet);
-        CHDWalletDB wdb(pwallet->GetDatabase());
-        std::vector<CVoteToken> vVoteTokens;
-
-        if (!(nEndHeight + nStartHeight + issue + option)) {
-            if (!wdb.EraseVoteTokens()) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "EraseVoteTokens failed.");
-            }
-            pwallet->LoadVoteTokens(&wdb);
-            result.pushKV("result", "Erased all vote tokens.");
-            return result;
-        }
-
-        wdb.ReadVoteTokens(vVoteTokens);
-
-        CVoteToken v(voteToken, nStartHeight, nEndHeight, GetTime());
-        vVoteTokens.push_back(v);
-
-        if (!wdb.WriteVoteTokens(vVoteTokens)) {
-            throw JSONRPCError(RPC_WALLET_ERROR, "WriteVoteTokens failed.");
-        }
-
-        pwallet->LoadVoteTokens(&wdb);
-    }
-
-    if (issue < 1) {
-        result.pushKV("result", "Cleared vote token.");
-    } else {
-        result.pushKV("result", strprintf("Voting for option %u on proposal %u", option, issue));
-    }
-
-    result.pushKV("from_height", nStartHeight);
-    result.pushKV("to_height", nEndHeight);
-
-    return result;
-},
-    };
-}
-
-static RPCHelpMan votehistory()
-{
-    return RPCHelpMan{"votehistory",
-                "\nDisplay voting history of wallet.\n",
-                {
-                    {"current_only", RPCArg::Type::BOOL, RPCArg::Default{false}, "Show only the currently active vote."},
-                    {"include_future", RPCArg::Type::BOOL, RPCArg::Default{false}, "Show future scheduled votes with \"current_only\"."},
-                },
-                RPCResult{
-                    RPCResult::Type::ARR, "", "", {
-                        {RPCResult::Type::OBJ, "", "", {
-                            {RPCResult::Type::NUM, "proposal", "The proposal id"},
-                            {RPCResult::Type::NUM, "option", "The option marked"},
-                            {RPCResult::Type::NUM, "from_height", "The starting chain height"},
-                            {RPCResult::Type::NUM, "to_height", "The ending chain height"},
-                            {RPCResult::Type::NUM, "added", "Time setting was added"},
-                        }},
-                    }
-                },
-                RPCExamples{
-            HelpExampleCli("votehistory", "true") +
-            "\nAs a JSON-RPC call\n"
-            + HelpExampleRpc("votehistory", "true")
-                },
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
-{
-    std::shared_ptr<CWallet> const wallet = GetWalletForJSONRPCRequest(request);
-    if (!wallet) return UniValue::VNULL;
-    CHDWallet *const pwallet = GetParticlWallet(wallet.get());
-    if (!pwallet->HaveChain()) {
-        throw JSONRPCError(RPC_WALLET_ERROR, "Unable to get chain");
-    }
-
-    std::vector<CVoteToken> vVoteTokens;
-    {
-        LOCK(pwallet->cs_wallet);
-        CHDWalletDB wdb(pwallet->GetDatabase());
-        wdb.ReadVoteTokens(vVoteTokens);
-    }
-
-    // Make sure the results are valid at least up to the most recent block
-    // the user could have gotten from another RPC command prior to now
-    pwallet->BlockUntilSyncedToCurrentChain();
-
-    bool current_only = request.params.size() > 0 ? GetBool(request.params[0]) : false;
-    bool include_future = request.params.size() > 1 ? GetBool(request.params[1]) : false;
-
-    UniValue result(UniValue::VARR);
-
-    if (current_only) {
-        int nNextHeight = pwallet->chain().getHeightInt() + 1;
-
-        for (int i = (int) vVoteTokens.size(); i-- > 0; ) {
-            const auto &v = vVoteTokens[i];
-
-            int vote_start = v.nStart;
-            int vote_end = v.nEnd;
-            if (include_future) {
-                if (v.nEnd < nNextHeight) {
-                    continue;
-                }
-
-                // Check if occluded, result is ordered by start_height ASC
-                for (size_t ir = 0; ir < result.size(); ++ir) {
-                    int rs = result[ir]["from_height"].getInt<int>();
-                    int re = result[ir]["to_height"].getInt<int>();
-
-                    if (rs <= vote_start && vote_end >= re) {
-                        vote_start = re;
-                    }
-                    if (rs <= vote_end && re >= vote_end) {
-                        vote_end = rs;  // -1
-                    }
-                }
-                if (vote_end <= vote_start) {
-                    continue;
-                }
-            } else {
-                if (vote_end < nNextHeight
-                    || vote_start > nNextHeight) {
-                    continue;
-                }
-            }
-
-            UniValue vote(UniValue::VOBJ);
-            vote.pushKV("proposal", (int)(v.nToken & 0xFFFF));
-            vote.pushKV("option", (int)(v.nToken >> 16));
-            vote.pushKV("from_height", vote_start);
-            vote.pushKV("to_height", vote_end);
-            vote.pushKV("added", v.nTimeAdded);
-
-            size_t k = 0;
-            for (k = 0; k < result.size(); k++) {
-                if (v.nStart < result[k]["from_height"].getInt<int>()) {
-                    result.insert(k, vote);
-                    break;
-                }
-            }
-            if (k >= result.size()) {
-                result.push_back(vote);
-            }
-
-            if (!include_future) {
-                break;
-            }
-        }
-        return result;
-    }
-
-    for (auto i = vVoteTokens.crbegin(); i != vVoteTokens.crend(); ++i) {
-        const auto &v = *i;
-        UniValue vote(UniValue::VOBJ);
-        vote.pushKV("proposal", (int)(v.nToken & 0xFFFF));
-        vote.pushKV("option", (int)(v.nToken >> 16));
-        vote.pushKV("from_height", v.nStart);
-        vote.pushKV("to_height", v.nEnd);
-        vote.pushKV("added", v.nTimeAdded);
-        result.push_back(vote);
-    }
-
-    return result;
-},
-    };
-}
-
-static RPCHelpMan tallyvotes()
-{
-    return RPCHelpMan{"tallyvotes",
-                "\nCount votes."
-                "\nStart and end blocks are included in the count.\n",
-                {
-                    {"proposal", RPCArg::Type::NUM, RPCArg::Optional::NO, "The proposal id."},
-                    {"height_start", RPCArg::Type::NUM, RPCArg::Optional::NO, "The chain starting height, including."},
-                    {"height_end", RPCArg::Type::NUM, RPCArg::Optional::NO, "The chain ending height, including."},
-                },
-                RPCResult{
-                    RPCResult::Type::OBJ, "", "", {
-                        {RPCResult::Type::ELISION, "", ""}, // Option n
-                        {RPCResult::Type::NUM, "proposal", "The proposal id"},
-                        {RPCResult::Type::NUM, "option", "The option marked"},
-                        {RPCResult::Type::NUM, "height_start", "The starting chain height"},
-                        {RPCResult::Type::NUM, "height_end", "The ending chain height"},
-                        {RPCResult::Type::NUM, "blocks_counted", "Number of blocks inspected"},
-                        {RPCResult::Type::NUM, "Option n", "The number of votes cast for option n"},
-                }},
-                RPCExamples{
-            HelpExampleCli("tallyvotes", "1 2000 30000") +
-            "\nAs a JSON-RPC call\n"
-            + HelpExampleRpc("tallyvotes", "1, 2000, 30000")
-                },
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
-{
-    ChainstateManager &chainman = EnsureAnyChainman(request.context);
-
-    int issue = request.params[0].getInt<int>();
-    if (issue < 1 || issue >= (1 << 16))
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "Proposal out of range.");
-
-    int nStartHeight = request.params[1].getInt<int>();
-    int nEndHeight = request.params[2].getInt<int>();
-
-    CBlock block;
-
-    std::map<int, int> mapVotes;
-    std::pair<std::map<int, int>::iterator, bool> ri;
-
-    int nBlocks = 0;
-    CBlockIndex *pindex = chainman.ActiveChain().Tip();
-    if (pindex)
-    do {
-        if (pindex->nHeight < nStartHeight) {
-            break;
-        }
-        if (pindex->nHeight <= nEndHeight) {
-            if (!chainman.m_blockman.ReadBlockFromDisk(block, *pindex)) {
-                continue;
-            }
-
-            if (block.vtx.size() < 1 ||
-                !block.vtx[0]->IsCoinStake()) {
-                continue;
-            }
-
-            std::vector<uint8_t> &vData = ((CTxOutData*)block.vtx[0]->vpout[0].get())->vData;
-            if (vData.size() < 9 || vData[4] != DO_VOTE) {
-                ri = mapVotes.insert(std::pair<int, int>(0, 1));
-                if (!ri.second) ri.first->second++;
-            } else {
-                uint32_t voteToken;
-                memcpy(&voteToken, &vData[5], 4);
-                voteToken = le32toh_internal(voteToken);
-                int option = 0; // default to abstain
-
-                // count only if related to current issue:
-                if ((int) (voteToken & 0xFFFF) == issue) {
-                    option = (voteToken >> 16) & 0xFFFF;
-                }
-
-                ri = mapVotes.insert(std::pair<int, int>(option, 1));
-                if (!ri.second) ri.first->second++;
-            }
-
-            nBlocks++;
-        }
-    } while ((pindex = pindex->pprev));
-
-    UniValue result(UniValue::VOBJ);
-    result.pushKV("proposal", issue);
-    result.pushKV("height_start", nStartHeight);
-    result.pushKV("height_end", nEndHeight);
-    result.pushKV("blocks_counted", nBlocks);
-
-    float fnBlocks = (float) nBlocks;
-    for (const auto &i : mapVotes) {
-        std::string sKey = i.first == 0 ? "Abstain" : strprintf("Option %d", i.first);
-        result.pushKV(sKey, strprintf("%d, %.02f%%", i.second, ((float) i.second / fnBlocks) * 100.0));
-    }
-
-    return result;
-},
-    };
-};
-
 static RPCHelpMan buildscript()
 {
 return RPCHelpMan{"buildscript",
@@ -7554,7 +7230,7 @@ static RPCHelpMan createrawparttransaction()
     UniValue outputs = request.params[1].get_array();
 
     CMutableTransaction rawTx;
-    rawTx.version = PARTICL_TXN_VERSION;
+    rawTx.version = SCHILLINGCOIN_TXN_VERSION;
 
 
     if (!request.params[2].isNull()) {
@@ -8017,7 +7693,7 @@ static RPCHelpMan fundrawtransactionfrom()
 
     // parse hex string from parameter
     CMutableTransaction tx;
-    tx.version = PARTICL_TXN_VERSION;
+    tx.version = SCHILLINGCOIN_TXN_VERSION;
     if (!DecodeHexTx(tx, request.params[1].get_str(), true)) {
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
     }
@@ -9239,27 +8915,12 @@ Span<const CRPCCommand> GetHDWalletRPCCommands()
         {"wallet", &getstakinginfo},
         {"wallet", &getcoldstakinginfo},
 
-        {"wallet", &listunspentanon},
-        {"wallet", &listunspentblind},
-
         {"wallet", &getlockedbalances},
-
-        {"wallet", &sendtypeto},
 
         {"wallet", &createsignaturewithwallet},
 
         {"wallet", &debugwallet},
         {"wallet", &walletsettings},
-
-        {"wallet", &transactionblinds},
-
-        {"wallet", &getkeyimage},
-
-        {"governance", &setvote},
-        {"governance", &votehistory},
-
-        {"rawtransactions", &createrawparttransaction},
-        {"rawtransactions", &fundrawtransactionfrom},
 
         {"wallet", &rehashblock},
 
@@ -9271,11 +8932,7 @@ Span<const CRPCCommand> GetHDWalletRPCCommands()
 void RegisterNonWalletRPCCommands(CRPCTable &t)
 {
     static const CRPCCommand commands[]{
-        {"governance",         &tallyvotes},
-        {"rawtransactions", &rewindrangeproof},
-        {"rawtransactions", &generatematchingblindfactor},
         {"rawtransactions", &buildscript},
-        {"rawtransactions", &verifycommitment},
         {"rawtransactions", &createsignaturewithkey},
         {"rawtransactions", &verifyrawtransaction},
         {"blockchain", &pruneorphanedblocks},

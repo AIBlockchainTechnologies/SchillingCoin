@@ -87,7 +87,7 @@ private:
 public:
     struct Options {
         mutable size_t nBlockMaxSize{DEFAULT_BLOCK_MAX_SIZE};
-        mutable size_t nBlockMaxSigOps{0};
+        mutable size_t nBlockMaxSigOps{MAX_BLOCK_SIGOPS_CURRENT};
         CFeeRate blockMinFeeRate{DEFAULT_BLOCK_MIN_TX_FEE};
         bool test_block_validity{true};
     };
@@ -122,13 +122,13 @@ private:
     const Options m_options;
 
     void resetBlock();
-    void AddToBlock(CTxMemPool::txiter iter);
+    void AddToBlock(const CTxMemPoolEntry& entry);
 
     /** Add transactions using the TxGraph block-builder chunk ordering. */
     void addChunks() EXCLUSIVE_LOCKS_REQUIRED(m_mempool->cs);
 
-    /** Test whether a TxGraph chunk fits within the remaining block limits. */
-    bool TestChunkBlockLimits(int64_t chunk_weight, int64_t chunk_sigops_cost) const;
+    /** Test whether a TxGraph chunk fits within SCH's serialized-size and sigops limits. */
+    bool TestChunkBlockLimits(uint64_t chunk_size, uint64_t chunk_sigops) const;
 
     /** Perform finality and lock-time checks on every transaction in a chunk. */
     bool TestChunkTransactions(

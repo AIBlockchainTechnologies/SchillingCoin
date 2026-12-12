@@ -41,6 +41,7 @@
 #include <node/coin.h>
 #include <node/context.h>
 #include <node/interface_ui.h>
+#include <node/miner.h>
 #include <node/transaction.h>
 #include <policy/feerate.h>
 #include <policy/fees.h>
@@ -1297,6 +1298,15 @@ public:
     bool hasAssumedValidChain() override
     {
         return chainman().IsSnapshotActive();
+    }
+
+    std::unique_ptr<CBlockTemplate> createNewBlock() override
+    {
+        if (!m_node.mempool) return nullptr;
+
+        const CScript coinbase_script;
+        Chainstate& active_chainstate = Assert(m_node.chainman)->ActiveChainstate();
+        return BlockAssembler(active_chainstate, m_node, m_node.mempool.get()).CreateNewBlock(coinbase_script);
     }
 
     NodeContext* context() override { return &m_node; }

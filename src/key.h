@@ -216,6 +216,7 @@ struct CExtKey {
     [[nodiscard]] bool Derive(CExtKey& out, unsigned int nChild) const;
     CExtPubKey Neuter() const;
     void SetSeed(Span<const std::byte> seed);
+    void SetKeyCode(const unsigned char* key_data, const unsigned char* chaincode_data);
 };
 
 /** Initialize the elliptic curve support. May not be called twice without calling ECC_Stop first. */

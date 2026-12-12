@@ -1,9 +1,10 @@
 // Copyright (c) 2017-2022 The Particl Core developers
+// Copyright (c) 2026 The SchillingCoin developers
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef PARTICL_KEY_CRYPTER_H
-#define PARTICL_KEY_CRYPTER_H
+#ifndef SCHILLINGCOIN_KEY_CRYPTER_H
+#define SCHILLINGCOIN_KEY_CRYPTER_H
 
 #include <support/allocators/secure.h>
 
@@ -46,4 +47,4 @@ public:
     bool Decrypt(const uint8_t *chCiphertext, uint32_t nCipher, std::vector<uint8_t> &vchPlaintext);
 };
 
-#endif // PARTICL_KEY_CRYPTER_H
+#endif // SCHILLINGCOIN_KEY_CRYPTER_H

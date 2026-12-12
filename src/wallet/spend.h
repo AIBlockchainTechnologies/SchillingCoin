@@ -74,6 +74,10 @@ struct CoinFilterParams {
     uint64_t max_count{0};
     // By default, return only spendable outputs
     bool only_spendable{true};
+    // By default, include delegated outputs owned by the spending wallet
+    bool include_delegated{true};
+    // By default, do not include outputs owned only by the cold-staking key
+    bool include_cold_staking{false};
     // By default, do not include immature coinbase outputs
     bool include_immature_coinbase{false};
     // By default, skip locked UTXOs
@@ -200,9 +204,16 @@ struct CreatedTransactionResult
     CAmount fee;
     FeeCalculation fee_calc;
     int change_pos;
+    bool stake_delegation_voided;
 
-    CreatedTransactionResult(CTransactionRef _tx, CAmount _fee, int _change_pos, const FeeCalculation& _fee_calc)
-        : tx(_tx), fee(_fee), fee_calc(_fee_calc), change_pos(_change_pos) {}
+    CreatedTransactionResult(CTransactionRef _tx, CAmount _fee, int _change_pos, const FeeCalculation& _fee_calc, bool _stake_delegation_voided = false)
+        : tx(_tx),
+          fee(_fee),
+          fee_calc(_fee_calc),
+          change_pos(_change_pos),
+          stake_delegation_voided(_stake_delegation_voided)
+    {
+    }
 };
 
 /**
@@ -218,7 +229,6 @@ util::Result<CreatedTransactionResult> CreateTransaction(CWallet& wallet, const 
  */
 bool FundTransaction(CWallet& wallet, CMutableTransaction& tx, CAmount& nFeeRet, int& nChangePosInOut, bilingual_str& error, bool lockUnspents, const std::set<int>& setSubtractFeeFromOutputs, CCoinControl);
 
-bool GenBudgetSystemCollateralTx(CWallet& wallet, CTransactionRef& tx, uint256 hash, CAmount amount, const COutPoint& outpoint = COutPoint());
 } // namespace wallet
 
 #endif // SCHILLINGCOIN_WALLET_SPEND_H

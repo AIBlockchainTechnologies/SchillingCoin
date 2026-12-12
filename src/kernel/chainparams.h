@@ -170,6 +170,7 @@ public:
     const CCheckpointData& Checkpoints() const { return checkpointData; }
     const HeadersSyncParams& HeadersSync() const { return m_headers_sync_params; }
 
+    bool IsValidMNActivation(int nBit, int64_t timePast) const;
     [[nodiscard]] std::optional<Consensus::LLMQParams> GetLLMQ(Consensus::LLMQType llmqType) const;
 
     std::optional<AssumeutxoData> AssumeutxoForHeight(int height) const

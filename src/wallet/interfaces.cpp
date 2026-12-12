@@ -346,12 +346,24 @@ public:
         std::optional<unsigned int> change_pos) override
     {
         LOCK(m_wallet->cs_wallet);
-        return CreateTransaction(*m_wallet, recipients, change_pos, coin_control, sign);
+        return CreateTransaction(
+            *m_wallet,
+            recipients,
+            change_pos ? static_cast<int>(*change_pos) : -1,
+            coin_control,
+            sign);
     }
     void commitTransaction(CTransactionRef tx, const std::vector<std::string>& messages) override
     {
         LOCK(m_wallet->cs_wallet);
-        m_wallet->CommitTransaction(std::move(tx), /*replaces_txid=*/std::nullopt, /*comment=*/std::nullopt, /*comment_to=*/std::nullopt, messages);
+
+        std::vector<std::pair<std::string, std::string>> order_form;
+        order_form.reserve(messages.size());
+        for (const std::string& message : messages) {
+            order_form.emplace_back("Message", message);
+        }
+
+        m_wallet->CommitTransaction(std::move(tx), /*mapValue=*/{}, std::move(order_form));
     }
     bool transactionCanBeAbandoned(const Txid& txid) override { return m_wallet->TransactionCanBeAbandoned(txid); }
     bool abandonTransaction(const Txid& txid) override
@@ -634,12 +646,22 @@ public:
     {
         return MakeSignalHandler(m_wallet->NotifyAddressBookChanged.connect(
             [fn](const CTxDestination& address, const std::string& label, bool is_mine,
-                 AddressPurpose purpose, ChangeType status) { fn(address, label, is_mine, purpose, status); }));
+                 AddressPurpose purpose, const std::string& path, ChangeType status) {
+                fn(address, label, is_mine, purpose, path, status);
+            }));
     }
     std::unique_ptr<Handler> handleTransactionChanged(TransactionChangedFn fn) override
     {
         return MakeSignalHandler(m_wallet->NotifyTransactionChanged.connect(
             [fn](const Txid& txid, ChangeType status) { fn(txid, status); }));
+    }
+    std::unique_ptr<Handler> handleWatchOnlyChanged(WatchOnlyChangedFn fn) override
+    {
+        return MakeSignalHandler(m_wallet->NotifyWatchonlyChanged.connect(fn));
+    }
+    std::unique_ptr<Handler> handleMultiSigChanged(MultiSigChangedFn fn) override
+    {
+        return MakeSignalHandler(m_wallet->NotifyMultiSigChanged.connect(fn));
     }
     std::unique_ptr<Handler> handleCanGetAddressesChanged(CanGetAddressesChangedFn fn) override
     {

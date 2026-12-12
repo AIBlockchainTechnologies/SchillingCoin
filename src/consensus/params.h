@@ -183,11 +183,8 @@ struct Params {
      * Legacy SCH masternode/economic parameters still referenced by the
      * existing SCH implementation.
      */
-    int nBudgetCycleBlocks;
-    int nBudgetFeeConfirmations;
     int nMasternodeCountDrift;
     int nPoolMaxTransactions;
-    int64_t nProposalEstablishmentTime;
     std::string strObfuscationPoolDummyAddress;
 
     /*

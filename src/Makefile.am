@@ -353,6 +353,7 @@ SCHILLINGCOIN_CORE_H = \
   wallet/coinselection.h \
   wallet/context.h \
   wallet/db.h \
+  wallet/dump.h \
   wallet/external_signer_scriptpubkeyman.h \
   wallet/fees.h \
   wallet/hdchain.h \
@@ -365,6 +366,7 @@ SCHILLINGCOIN_CORE_H = \
   wallet/receive.h \
   wallet/rpc/util.h \
   wallet/rpc/wallet.h \
+  wallet/salvage.h \
   wallet/rpchdwallet.h \
   wallet/scriptpubkeyman.h \
   wallet/spend.h \
@@ -620,11 +622,11 @@ libschillingcoin_wallet_a_SOURCES = \
   masternode-payments.cpp \
   messagesigner.cpp \
   kernel.cpp \
-  wallet/bdb.cpp \
   wallet/coincontrol.cpp \
   wallet/coinselection.cpp \
   wallet/context.cpp \
   wallet/db.cpp \
+  wallet/dump.cpp \
   wallet/external_signer_scriptpubkeyman.cpp \
   wallet/feebumper.cpp \
   wallet/fees.cpp \
@@ -635,9 +637,13 @@ libschillingcoin_wallet_a_SOURCES = \
   wallet/hdwallettypes.cpp \
   wallet/load.cpp \
   wallet/receive.cpp \
+  wallet/rpc/addresses.cpp \
+  wallet/rpc/backup.cpp \
   wallet/rpc/coins.cpp \
-  wallet/rpc/spend.cpp \
+  wallet/rpc/encrypt.cpp \
   wallet/rpc/signmessage.cpp \
+  wallet/rpc/spend.cpp \
+  wallet/rpc/transactions.cpp \
   wallet/rpc/util.cpp \
   wallet/rpc/wallet.cpp \
   wallet/rpchdwallet.cpp \
@@ -655,6 +661,10 @@ libschillingcoin_wallet_a_SOURCES = \
 
 if USE_SQLITE
 libschillingcoin_wallet_a_SOURCES += wallet/sqlite.cpp
+endif
+
+if USE_BDB
+libschillingcoin_wallet_a_SOURCES += wallet/bdb.cpp wallet/salvage.cpp
 endif
 
 # crypto primitives library

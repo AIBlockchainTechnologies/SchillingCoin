@@ -14,14 +14,58 @@
 #include "script/signingprovider.h"
 #include "script/standard.h"
 #include "util/fees.h"
+#include "wallet/coinselection.h"
 
+#include <algorithm>
 #include <map>
-#include <set>
+#include <optional>
+#include <utility>
 #include <vector>
 
 static constexpr bool DEFAULT_AVOIDPARTIALSPENDS = false;
 static constexpr int DEFAULT_MIN_DEPTH = 0;
 static constexpr int DEFAULT_MAX_DEPTH = 9999999;
+
+class PreselectedInput
+{
+private:
+    //! The previous output being spent by this input.
+    std::optional<CTxOut> m_txout;
+
+    //! The input weight for spending this input.
+    std::optional<int64_t> m_weight;
+
+    //! The sequence number for this input.
+    std::optional<uint32_t> m_sequence;
+
+    //! The scriptSig for this input.
+    std::optional<CScript> m_script_sig;
+
+    //! The scriptWitness for this input.
+    std::optional<CScriptWitness> m_script_witness;
+
+    //! The position in the inputs vector for this input.
+    std::optional<unsigned int> m_pos;
+
+public:
+    void SetTxOut(const CTxOut& txout);
+    CTxOut GetTxOut() const;
+    bool HasTxOut() const;
+
+    void SetInputWeight(int64_t weight);
+    std::optional<int64_t> GetInputWeight() const;
+
+    void SetSequence(uint32_t sequence);
+    std::optional<uint32_t> GetSequence() const;
+
+    void SetScriptSig(const CScript& script);
+    void SetScriptWitness(const CScriptWitness& script_wit);
+    bool HasScripts() const;
+    std::pair<std::optional<CScript>, std::optional<CScriptWitness>> GetScripts() const;
+
+    void SetPosition(unsigned int pos);
+    std::optional<unsigned int> GetPosition() const;
+};
 
 /** Coin Control Features. */
 class CCoinControl
@@ -29,6 +73,15 @@ class CCoinControl
 public:
     //! Custom change destination, if not set a new destination is generated.
     CTxDestination destChange = CNoDestination();
+
+    //! Override the default change type when no custom change destination is set.
+    std::optional<OutputType> m_change_type;
+
+    //! If false, only safe inputs will be used.
+    bool m_include_unsafe_inputs;
+
+    //! Allow automatic selection of additional wallet inputs.
+    bool m_allow_other_inputs;
 
     //! SCH split-block controls.
     bool fSplitBlock;
@@ -58,6 +111,9 @@ public:
     //! Override the wallet's default confirmation target.
     Optional<unsigned int> m_confirm_target;
 
+    //! Override the wallet's default opt-in RBF signaling.
+    Optional<bool> m_signal_bip125_rbf;
+
     //! Avoid partial use of funds sent to the same address.
     bool m_avoid_partial_spends;
 
@@ -76,27 +132,55 @@ public:
     //! Signing provider used for spend-size estimation of external inputs.
     FlatSigningProvider m_external_provider;
 
+    //! User-requested transaction locktime.
+    std::optional<uint32_t> m_locktime;
+
+    //! Controls which types of coins are allowed to be selected.
+    wallet::CoinType nCoinType;
+
     CCoinControl();
     void SetNull();
+
     bool HasSelected() const;
-    bool IsSelected(const COutPoint& output) const;
-    bool IsExternalSelected(const COutPoint& output) const;
+    bool IsSelected(const COutPoint& outpoint) const;
+    bool IsExternalSelected(const COutPoint& outpoint) const;
     std::optional<CTxOut> GetExternalOutput(const COutPoint& outpoint) const;
-    void Select(const COutPoint& output);
-    void SelectExternal(const COutPoint& outpoint, const CTxOut& txout);
-    void UnSelect(const COutPoint& output);
+
+    PreselectedInput& Select(const COutPoint& outpoint);
+
+    void UnSelect(const COutPoint& outpoint);
     void UnSelectAll();
-    void ListSelected(std::vector<COutPoint>& outpoints) const;
-    unsigned int QuantitySelected() const;
-    void SetSelection(const std::set<COutPoint>& selected);
+
+    std::vector<COutPoint> ListSelected() const;
+
     void SetInputWeight(const COutPoint& outpoint, int64_t weight);
-    bool HasInputWeight(const COutPoint& outpoint) const;
-    int64_t GetInputWeight(const COutPoint& outpoint) const;
+    std::optional<int64_t> GetInputWeight(const COutPoint& outpoint) const;
+
+    std::optional<uint32_t> GetSequence(const COutPoint& outpoint) const;
+
+    std::pair<std::optional<CScript>, std::optional<CScriptWitness>>
+    GetScripts(const COutPoint& outpoint) const;
+
+    bool HasSelectedOrder() const
+    {
+        return m_selection_pos > 0;
+    }
+
+    std::optional<unsigned int> GetSelectionPos(const COutPoint& outpoint) const
+    {
+        const auto it = m_selected.find(outpoint);
+        if (it == m_selected.end()) {
+            return std::nullopt;
+        }
+        return it->second.GetPosition();
+    }
 
 private:
-    std::set<COutPoint> m_selected;
-    std::map<COutPoint, CTxOut> m_external_txouts;
-    std::map<COutPoint, int64_t> m_input_weights;
+    //! Selected inputs and their caller-supplied metadata.
+    std::map<COutPoint, PreselectedInput> m_selected;
+
+    //! Next selected-input position.
+    unsigned int m_selection_pos{0};
 };
 
 #endif // SCHILLINGCOIN_WALLET_COINCONTROL_H

@@ -41,6 +41,7 @@ struct InstantSendLock;
 } // namespace instantsend
 namespace node {
 struct NodeContext;
+struct CBlockTemplate;
 } // namespace node
 
 typedef std::shared_ptr<const CTransaction> CTransactionRef;
@@ -366,6 +367,9 @@ public:
     //! Get internal node context. Useful for testing, but not
     //! accessible across processes.
     virtual node::NodeContext* context() { return nullptr; }
+
+    //! Construct a new block template for staking.
+    virtual std::unique_ptr<node::CBlockTemplate> createNewBlock() = 0;
 };
 
 //! Interface to let node manage chain clients (wallets, or maybe tools for

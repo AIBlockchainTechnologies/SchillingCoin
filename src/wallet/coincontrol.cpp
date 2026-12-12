@@ -17,6 +17,12 @@ void CCoinControl::SetNull()
     destChange = CNoDestination();
 
     m_selected.clear();
+    m_selection_pos = 0;
+
+    m_change_type = std::nullopt;
+    m_include_unsafe_inputs = false;
+    m_allow_other_inputs = true;
+    nCoinType = wallet::CoinType::ALL_COINS;
 
     fSplitBlock = false;
     nSplitBlock = 1;
@@ -31,6 +37,7 @@ void CCoinControl::SetNull()
     m_feerate = nullopt;
     m_discard_feerate = nullopt;
     m_confirm_target = nullopt;
+    m_signal_bip125_rbf = nullopt;
 
     m_avoid_partial_spends =
         gArgs.GetBoolArg("-avoidpartialspends", DEFAULT_AVOIDPARTIALSPENDS);
@@ -40,6 +47,8 @@ void CCoinControl::SetNull()
 
     m_min_depth = DEFAULT_MIN_DEPTH;
     m_max_depth = DEFAULT_MAX_DEPTH;
+
+    m_locktime = std::nullopt;
 }
 
 bool CCoinControl::HasSelected() const
@@ -47,78 +56,147 @@ bool CCoinControl::HasSelected() const
     return !m_selected.empty();
 }
 
-bool CCoinControl::IsSelected(const COutPoint& output) const
+bool CCoinControl::IsSelected(const COutPoint& outpoint) const
 {
-    return m_selected.count(output) > 0;
+    return m_selected.count(outpoint) > 0;
 }
 
-bool CCoinControl::IsExternalSelected(const COutPoint& output) const
+bool CCoinControl::IsExternalSelected(const COutPoint& outpoint) const
 {
-    return m_external_txouts.count(output) > 0;
+    const auto it = m_selected.find(outpoint);
+    return it != m_selected.end() && it->second.HasTxOut();
 }
 
 std::optional<CTxOut> CCoinControl::GetExternalOutput(const COutPoint& outpoint) const
 {
-    const auto it = m_external_txouts.find(outpoint);
-    if (it == m_external_txouts.end()) {
+    const auto it = m_selected.find(outpoint);
+    if (it == m_selected.end() || !it->second.HasTxOut()) {
         return std::nullopt;
     }
-    return it->second;
+    return it->second.GetTxOut();
 }
 
-void CCoinControl::Select(const COutPoint& output)
+PreselectedInput& CCoinControl::Select(const COutPoint& outpoint)
 {
-    m_selected.insert(output);
+    auto& input = m_selected[outpoint];
+    input.SetPosition(m_selection_pos);
+    ++m_selection_pos;
+    return input;
 }
 
-void CCoinControl::SelectExternal(const COutPoint& outpoint, const CTxOut& txout)
+void CCoinControl::UnSelect(const COutPoint& outpoint)
 {
-    m_selected.insert(outpoint);
-    m_external_txouts.emplace(outpoint, txout);
-}
-
-void CCoinControl::UnSelect(const COutPoint& output)
-{
-    m_selected.erase(output);
-    m_external_txouts.erase(output);
-    m_input_weights.erase(output);
+    m_selected.erase(outpoint);
 }
 
 void CCoinControl::UnSelectAll()
 {
     m_selected.clear();
-    m_external_txouts.clear();
-    m_input_weights.clear();
+    m_selection_pos = 0;
 }
 
-void CCoinControl::ListSelected(std::vector<COutPoint>& outpoints) const
+std::vector<COutPoint> CCoinControl::ListSelected() const
 {
-    outpoints.assign(m_selected.begin(), m_selected.end());
-}
-
-unsigned int CCoinControl::QuantitySelected() const
-{
-    return m_selected.size();
-}
-
-void CCoinControl::SetSelection(const std::set<COutPoint>& selected)
-{
-    m_selected = selected;
+    std::vector<COutPoint> outpoints;
+    std::transform(
+        m_selected.begin(),
+        m_selected.end(),
+        std::back_inserter(outpoints),
+        [](const std::map<COutPoint, PreselectedInput>::value_type& pair) {
+            return pair.first;
+        });
+    return outpoints;
 }
 
 void CCoinControl::SetInputWeight(const COutPoint& outpoint, int64_t weight)
 {
-    m_input_weights[outpoint] = weight;
+    m_selected[outpoint].SetInputWeight(weight);
 }
 
-bool CCoinControl::HasInputWeight(const COutPoint& outpoint) const
+std::optional<int64_t> CCoinControl::GetInputWeight(const COutPoint& outpoint) const
 {
-    return m_input_weights.count(outpoint) > 0;
+    const auto it = m_selected.find(outpoint);
+    return it != m_selected.end() ? it->second.GetInputWeight() : std::nullopt;
 }
 
-int64_t CCoinControl::GetInputWeight(const COutPoint& outpoint) const
+std::optional<uint32_t> CCoinControl::GetSequence(const COutPoint& outpoint) const
 {
-    const auto it = m_input_weights.find(outpoint);
-    assert(it != m_input_weights.end());
-    return it->second;
+    const auto it = m_selected.find(outpoint);
+    return it != m_selected.end() ? it->second.GetSequence() : std::nullopt;
+}
+
+std::pair<std::optional<CScript>, std::optional<CScriptWitness>>
+CCoinControl::GetScripts(const COutPoint& outpoint) const
+{
+    const auto it = m_selected.find(outpoint);
+    return it != m_selected.end()
+        ? it->second.GetScripts()
+        : std::make_pair(std::nullopt, std::nullopt);
+}
+
+void PreselectedInput::SetTxOut(const CTxOut& txout)
+{
+    m_txout = txout;
+}
+
+CTxOut PreselectedInput::GetTxOut() const
+{
+    assert(m_txout.has_value());
+    return m_txout.value();
+}
+
+bool PreselectedInput::HasTxOut() const
+{
+    return m_txout.has_value();
+}
+
+void PreselectedInput::SetInputWeight(int64_t weight)
+{
+    m_weight = weight;
+}
+
+std::optional<int64_t> PreselectedInput::GetInputWeight() const
+{
+    return m_weight;
+}
+
+void PreselectedInput::SetSequence(uint32_t sequence)
+{
+    m_sequence = sequence;
+}
+
+std::optional<uint32_t> PreselectedInput::GetSequence() const
+{
+    return m_sequence;
+}
+
+void PreselectedInput::SetScriptSig(const CScript& script)
+{
+    m_script_sig = script;
+}
+
+void PreselectedInput::SetScriptWitness(const CScriptWitness& script_wit)
+{
+    m_script_witness = script_wit;
+}
+
+bool PreselectedInput::HasScripts() const
+{
+    return m_script_sig.has_value() || m_script_witness.has_value();
+}
+
+std::pair<std::optional<CScript>, std::optional<CScriptWitness>>
+PreselectedInput::GetScripts() const
+{
+    return {m_script_sig, m_script_witness};
+}
+
+void PreselectedInput::SetPosition(unsigned int pos)
+{
+    m_pos = pos;
+}
+
+std::optional<unsigned int> PreselectedInput::GetPosition() const
+{
+    return m_pos;
 }

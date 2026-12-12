@@ -13,8 +13,8 @@
 #include <key/keyutil.h>
 #include <key/types.h>
 #include <logging.h>
-#include <script/ismine.h>
 #include <sync.h>
+#include <wallet/ismine.h>
 
 static const uint32_t MAX_DERIVE_TRIES = 16;
 static const uint32_t BIP32_KEY_LEN = 82;       // Raw, 74 + 4 bytes id + 4 checksum
@@ -73,128 +73,6 @@ enum HaveKeyResult {HK_NO = 0, HK_YES, HK_LOOKAHEAD, HK_LOOKAHEAD_DO_UPDATE};
 
 enum KeySourceTypes {KS_NONE = 0, KS_ACCOUNT_CHAIN, KS_LEGACY, KS_LOOSE_CHAIN};
 
-struct CExtPubKey {
-    unsigned char version[4];
-    unsigned char nDepth;
-    unsigned char vchFingerprint[4];
-    unsigned int nChild;
-    unsigned char chaincode[32];
-    CPubKey pubkey;
-
-    friend bool operator==(const CExtPubKey &a, const CExtPubKey &b) {
-        return a.nDepth == b.nDepth && memcmp(&a.vchFingerprint[0], &b.vchFingerprint[0], 4) == 0 && a.nChild == b.nChild &&
-               memcmp(&a.chaincode[0], &b.chaincode[0], 32) == 0 && a.pubkey == b.pubkey;
-    }
-    friend bool operator!=(const CExtPubKey &a, const CExtPubKey &b)
-    {
-        return !(a == b);
-    }
-    friend bool operator < (const CExtPubKey &a, const CExtPubKey &b)
-    {
-        return a.nDepth < b.nDepth || memcmp(&a.vchFingerprint[0], &b.vchFingerprint[0], 4) < 0 || a.nChild < b.nChild
-            || memcmp(&a.chaincode[0], &b.chaincode[0], 32) < 0 || a.pubkey < b.pubkey ;
-    }
-
-    bool IsValid() const { return pubkey.IsValid(); }
-
-    CKeyID GetID() const {
-        return pubkey.GetID();
-    }
-
-    void Encode(unsigned char code[74]) const;
-    void Decode(const unsigned char code[74]);
-    void EncodeWithVersion(unsigned char code[BIP32_EXTKEY_WITH_VERSION_SIZE]) const;
-    void DecodeWithVersion(const unsigned char code[BIP32_EXTKEY_WITH_VERSION_SIZE]);
-    [[nodiscard]] bool Derive(CExtPubKey &out, unsigned int nChild) const;
-
-    template<typename Stream>
-    void Serialize(Stream &s) const
-    {
-        s.write(AsBytes(Span{(char*)&nDepth, 1}));
-        s.write(AsBytes(Span{(char*)vchFingerprint, 4}));
-        ser_writedata32(s, nChild);
-        s.write(AsBytes(Span{(char*)chaincode, 32}));
-
-        pubkey.Serialize(s);
-    }
-    template<typename Stream>
-    void Unserialize(Stream &s)
-    {
-        s.read(AsWritableBytes(Span{(char*)&nDepth, 1}));
-        s.read(AsWritableBytes(Span{(char*)vchFingerprint, 4}));
-        nChild = ser_readdata32(s);
-        s.read(AsWritableBytes(Span{(char*)chaincode, 32}));
-
-        pubkey.Unserialize(s);
-    }
-};
-
-struct CExtKey {
-    unsigned char nDepth;
-    unsigned char vchFingerprint[4];
-    unsigned int nChild;
-    unsigned char chaincode[32];
-    CKey key;
-
-    friend bool operator==(const CExtKey &a, const CExtKey &b) {
-        return a.nDepth == b.nDepth && memcmp(&a.vchFingerprint[0], &b.vchFingerprint[0], 4) == 0 && a.nChild == b.nChild &&
-               memcmp(&a.chaincode[0], &b.chaincode[0], 32) == 0 && a.key == b.key;
-    }
-
-    CExtKey() = default;
-    CExtKey(const CExtPubKey& xpub, const CKey& key_in) : nDepth(xpub.nDepth), nChild(xpub.nChild), key(key_in)
-    {
-        std::copy(xpub.vchFingerprint, xpub.vchFingerprint + sizeof(xpub.vchFingerprint), vchFingerprint);
-        std::copy(xpub.chaincode, xpub.chaincode + sizeof(xpub.chaincode), chaincode);
-    }
-
-    bool IsValid() const { return key.IsValid(); }
-
-    void Encode(unsigned char code[74]) const;
-    void Decode(const unsigned char code[74]);
-    [[nodiscard]] bool Derive(CExtKey &out, unsigned int nChild) const;
-    CExtPubKey Neutered() const;
-    void SetSeed(const unsigned char *seed, unsigned int nSeedLen);
-    void SetSeed(Span<const uint8_t> seed);
-    void SetSeed(Span<const std::byte> seed);
-    void SetKeyCode(const unsigned char *pkey, const unsigned char *pcode);
-
-    size_t GetSerializeSize(int nType, int nVersion) const
-    {
-        return 42 + (key.IsValid() ? 32 : 0);
-    }
-
-    template<typename Stream>
-    void Serialize(Stream &s) const
-    {
-        s.write(AsBytes(Span{(char*)&nDepth, 1}));
-        s.write(AsBytes(Span{(char*)vchFingerprint, 4}));
-        ser_writedata32(s, nChild);
-        s.write(AsBytes(Span{(char*)chaincode, 32}));
-
-        char fValid = key.IsValid();
-        s.write(AsBytes(Span{(char*)&fValid, 1}));
-        if (fValid) {
-            s.write(AsBytes(Span{(char*)key.begin(), 32}));
-        }
-    }
-    template<typename Stream>
-    void Unserialize(Stream &s)
-    {
-        s.read(AsWritableBytes(Span{(char*)&nDepth, 1}));
-        s.read(AsWritableBytes(Span{(char*)vchFingerprint, 4}));
-        nChild = ser_readdata32(s);
-        s.read(AsWritableBytes(Span{(char*)chaincode, 32}));
-
-        char tmp[33];
-        s.read(AsWritableBytes(Span{(char*)tmp, 1})); // key.IsValid()
-        if (tmp[0]) {
-            s.read(AsWritableBytes(Span{(char*)tmp+1, 32}));
-            key.Set((uint8_t*)tmp+1, 1);
-        }
-    }
-};
-
 class CExtKeyPair
 {
 public:
@@ -202,91 +80,67 @@ public:
     uint8_t nDepth;
     uint8_t vchFingerprint[4];
     uint32_t nChild;
-    uint8_t chaincode[32];
+    ChainCode chaincode;
     CKey key;
     CPubKey pubkey;
-
     CExtKeyPair() {};
-    explicit CExtKeyPair(CExtKey &vk)
+    explicit CExtKeyPair(const CExtKey &vk)
     {
         nDepth = vk.nDepth;
         memcpy(vchFingerprint, vk.vchFingerprint, sizeof(vchFingerprint));
         nChild = vk.nChild;
-        memcpy(chaincode, vk.chaincode, sizeof(chaincode));
+        chaincode = vk.chaincode;
         key = vk.key;
         pubkey = key.GetPubKey();
     };
-
-    explicit CExtKeyPair(CExtPubKey &pk)
+    explicit CExtKeyPair(const CExtPubKey &pk)
     {
         nDepth = pk.nDepth;
         memcpy(vchFingerprint, pk.vchFingerprint, sizeof(vchFingerprint));
         nChild = pk.nChild;
-        memcpy(chaincode, pk.chaincode, sizeof(chaincode));
+        chaincode = pk.chaincode;
         key.ClearKeyData();
         pubkey = pk.pubkey;
     };
-
     CExtKey GetExtKey() const
     {
         CExtKey vk;
         vk.nDepth = nDepth;
         memcpy(vk.vchFingerprint, vchFingerprint, sizeof(vchFingerprint));
         vk.nChild = nChild;
-        memcpy(vk.chaincode, chaincode, sizeof(chaincode));
+        vk.chaincode = chaincode;
         vk.key = key;
         return vk;
     };
-
     CKeyID GetID() const {
         return pubkey.GetID();
     };
-
-    friend bool operator==(const CExtKeyPair &a, const CExtKeyPair &b)
-    {
-        return a.nDepth == b.nDepth && memcmp(&a.vchFingerprint[0], &b.vchFingerprint[0], 4) == 0 && a.nChild == b.nChild &&
-               memcmp(&a.chaincode[0], &b.chaincode[0], 32) == 0 && a.key == b.key && a.pubkey == b.pubkey ;
-    }
-
-    friend bool operator < (const CExtKeyPair &a, const CExtKeyPair &b)
-    {
-        return a.nDepth < b.nDepth || memcmp(&a.vchFingerprint[0], &b.vchFingerprint[0], 4) < 0 || a.nChild < b.nChild
-            || memcmp(&a.chaincode[0], &b.chaincode[0], 32) < 0 || a.key < b.key || a.pubkey < b.pubkey ;
-    }
-
     bool IsValidV() const { return key.IsValid(); }
     bool IsValidP() const { return pubkey.IsValid(); }
-
     void EncodeV(unsigned char code[74]) const;
     void DecodeV(const unsigned char code[74]);
-
     void EncodeP(unsigned char code[74]) const;
     void DecodeP(const unsigned char code[74]);
-
     bool Derive(CExtKey &out, unsigned int nChild) const;
     bool Derive(CExtPubKey &out, unsigned int nChild) const;
     bool Derive(CKey &out, unsigned int nChild) const;
     bool Derive(CPubKey &out, unsigned int nChild) const;
-
     CExtPubKey GetExtPubKey() const;
     CExtKeyPair Neutered() const;
-    void SetSeed(const unsigned char *seed, unsigned int nSeedLen);
+    void SetSeed(Span<const std::byte> seed);
     void SetKeyCode(const unsigned char *pkey, const unsigned char *pcode);
-
     template<typename Stream>
     void Serialize(Stream &s) const
     {
         s.write(AsBytes(Span{(char*)&nDepth, 1}));
         s.write(AsBytes(Span{(char*)vchFingerprint, 4}));
         ser_writedata32(s, nChild);
-        s.write(AsBytes(Span{(char*)chaincode, 32}));
-
+        s.write(MakeByteSpan(chaincode));
         char fValid = key.IsValid();
         s.write(AsBytes(Span{(char*)&fValid, 1}));
         if (fValid) {
             s.write(AsBytes(Span{(char*)key.begin(), 32}));
         }
-
         pubkey.Serialize(s);
     }
     template<typename Stream>
@@ -295,13 +149,12 @@ public:
         s.read(AsWritableBytes(Span{(char*)&nDepth, 1}));
         s.read(AsWritableBytes(Span{(char*)vchFingerprint, 4}));
         nChild = ser_readdata32(s);
-        s.read(AsWritableBytes(Span{(char*)chaincode, 32}));
-
+        s.read(MakeWritableByteSpan(chaincode));
         char tmp[33];
         s.read(AsWritableBytes(Span{(char*)tmp, 1})); // key.IsValid()
         if (tmp[0]) {
             s.read(AsWritableBytes(Span{(char*)tmp+1, 32}));
-            key.Set((uint8_t*)tmp+1, 1);
+            key.Set((uint8_t*)tmp + 1, (uint8_t*)tmp + 33, true);
         } else {
             key.ClearKeyData();
         }
@@ -317,16 +170,6 @@ public:
     CKeyID GetID() const
     {
         return kp.GetID();
-    };
-
-    bool operator <(const CStoredExtKey& y) const
-    {
-        return kp < y.kp;
-    };
-    bool operator ==(const CStoredExtKey& y) const
-    {
-        // Compare pubkeys instead of CExtKeyPair for speed
-        return kp.pubkey == y.kp.pubkey;
     };
 
     template<typename T>

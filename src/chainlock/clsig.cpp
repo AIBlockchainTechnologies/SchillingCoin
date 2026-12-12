@@ -90,7 +90,7 @@ public:
         // process-wide scheme flag, including its opposite-scheme rejection. The
         // flag is part of the key so a transient value cannot leak into later calls.
         const bool legacy = bls::bls_legacy_scheme.load();
-        const uint256 key = (CHashWriter(SER_GETHASH, 0) << Span{bytes} << legacy).GetHash();
+        const uint256 key = (CHashWriter(SER_GETHASH, 0) << std::span{bytes} << legacy).GetHash();
         CBLSSignature sig;
         {
             LOCK(m_mutex);
@@ -140,7 +140,7 @@ std::array<uint8_t, CBLSSignature::SerSize> RawChainLockSignature(const std::vec
     uint64_t height_diff;
     in >> COMPACTSIZE(height_diff);
     std::array<uint8_t, CBLSSignature::SerSize> signature;
-    in.read(AsWritableBytes(Span{signature}));
+    in.read(MakeWritableByteSpan(signature));
     return signature;
 }
 

@@ -3,8 +3,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SchillingCoin_CORE_NEW_GUI_SchillingCoinGUI_H
-#define SchillingCoin_CORE_NEW_GUI_SchillingCoinGUI_H
+#ifndef SCHILLINGCOIN_CORE_NEW_GUI_SCHILLINGCOINGUI_H
+#define SCHILLINGCOIN_CORE_NEW_GUI_SCHILLINGCOINGUI_H
 
 #if defined(HAVE_CONFIG_H)
 #include "config/schillingcoin-config.h"
@@ -29,12 +29,11 @@
 #include "qt/schillingcoin/settings/settingswidget.h"
 #include "qt/rpcconsole.h"
 
-
 class ClientModel;
 class NetworkStyle;
 class Notificator;
+class WalletController;
 class WalletModel;
-
 
 /**
   SchillingCoin GUI main class. This class represents the main window of the SchillingCoin UI. It communicates with both the client and
@@ -95,6 +94,9 @@ public Q_SLOTS:
     /** Show incoming transaction notification for new transactions. */
     void incomingTransaction(const QString& date, int unit, const CAmount& amount, const QString& type, const QString& address);
 #ifdef ENABLE_WALLET
+    /** Set the wallet controller. */
+    void setWalletController(WalletController* walletController, bool showLoadingMinimized);
+
     /** Set the wallet model.
         The wallet model represents a bitcoin wallet, and offers access to the list of transactions, address book and sending
         functionality.
@@ -118,11 +120,13 @@ protected:
 private:
     bool enableWallet;
     ClientModel* clientModel = nullptr;
+#ifdef ENABLE_WALLET
+    WalletController* m_wallet_controller = nullptr;
+#endif
 
     // Actions
     QAction* quitAction = nullptr;
     QAction* toggleHideAction = nullptr;
-
 
     // Frame
     NavMenuWidget *navMenu = nullptr;
@@ -197,5 +201,4 @@ Q_SIGNALS:
 
 };
 
-
-#endif //SchillingCoin_CORE_NEW_GUI_SchillingCoinGUI_H
+#endif //SCHILLINGCOIN_CORE_NEW_GUI_SCHILLINGCOINGUI_H

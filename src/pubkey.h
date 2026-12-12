@@ -144,14 +144,14 @@ public:
     {
         unsigned int len = size();
         ::WriteCompactSize(s, len);
-        s.write(AsBytes(Span{vch, len}));
+        s << std::span{vch, len};
     }
     template <typename Stream>
     void Unserialize(Stream& s)
     {
         const unsigned int len(::ReadCompactSize(s));
         if (len <= SIZE) {
-            s.read(AsWritableBytes(Span{vch, len}));
+            s >> std::span{vch, len};
             if (len != size()) {
                 Invalidate();
             }
@@ -375,7 +375,7 @@ struct CExtPubKey {
         ::WriteCompactSize(s, len);
         unsigned char code[BIP32_EXTKEY_SIZE];
         Encode(code);
-        s.write(AsBytes(Span{&code[0], len}));
+        s << std::span{code, len};
     }
     template <typename Stream>
     void Unserialize(Stream& s)
@@ -384,7 +384,7 @@ struct CExtPubKey {
         unsigned char code[BIP32_EXTKEY_SIZE];
         if (len != BIP32_EXTKEY_SIZE)
             throw std::runtime_error("Invalid extended key size\n");
-        s.read(AsWritableBytes(Span{&code[0], len}));
+        s >> std::span{code, len};
         Decode(code);
     }
 };

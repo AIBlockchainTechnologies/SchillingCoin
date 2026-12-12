@@ -687,11 +687,8 @@ private:
     // of checking a given transaction.
     struct Workspace {
         explicit Workspace(const CTransactionRef& ptx) : m_ptx(ptx), m_hash(ptx->GetHash()) {}
-        /** All mempool ancestors of this transaction. */
-        CTxMemPool::setEntries m_ancestors;
-        /** Mempool entry constructed for this transaction. Constructed in PreChecks() but not
-         * inserted into the mempool until Finalize(). */
-        std::unique_ptr<CTxMemPoolEntry> m_entry;
+        /* Handle to the transaction staged in the mempool changeset. */
+        CTxMemPool::ChangeSet::TxHandle m_tx_handle;
 
         /** Size of the transaction as used by the mempool, calculated using serialized size
          * of the transaction and sigops. */
@@ -778,6 +775,7 @@ private:
     Chainstate& m_active_chainstate;
     CChainstateHelper& m_chain_helper;
 
+    std::unique_ptr<CTxMemPool::ChangeSet> m_changeset;
     CTxMemPool::Limits m_limits;
 };
 
@@ -808,7 +806,6 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
 
     // Alias what we need out of ws
     TxValidationState& state = ws.m_state;
-    std::unique_ptr<CTxMemPoolEntry>& entry = ws.m_entry;
 
     if (!CheckTransaction(tx, state)) {
         return false; // state filled in by CheckTransaction
@@ -975,61 +972,46 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         }
     }
 
-    entry.reset(new CTxMemPoolEntry(ptx, ws.m_base_fees, nAcceptTime, m_active_chainstate.m_chain.Height(),
-            fSpendsCoinbase, nSigOps, lock_points.value()));
-    ws.m_vsize = entry->GetTxSize();
+    // Set entry_sequence to zero for transactions restored after a reorganization.
+    const uint64_t entry_sequence = bypass_limits ? 0 : m_pool.GetSequence();
+    if (!m_changeset) {
+        m_changeset = m_pool.GetChangeSet();
+    }
+    ws.m_tx_handle = m_changeset->StageAddition(
+        ptx,
+        ws.m_base_fees,
+        nAcceptTime,
+        m_active_chainstate.m_chain.Height(),
+        entry_sequence,
+        fSpendsCoinbase,
+        nSigOps,
+        lock_points.value());
 
-    if (nSigOps > MAX_STANDARD_TX_SIGOPS)
+    ws.m_modified_fees = ws.m_tx_handle->GetModifiedFee();
+    ws.m_vsize = ws.m_tx_handle->GetTxSize();
+
+    if (nSigOps > MAX_STANDARD_TX_SIGOPS) {
         return state.Invalid(TxValidationResult::TX_NOT_STANDARD, "bad-txns-too-many-sigops",
-                strprintf("%d", nSigOps));
+                             strprintf("%d", nSigOps));
+    }
 
-    // No individual transactions are allowed below the min relay feerate except from disconnected blocks.
-    // This requirement, unlike CheckFeeRate, cannot be bypassed using m_package_feerates because,
-    // while a tx could be package CPFP'd when entering the mempool, we do not have a DoS-resistant
-    // method of ensuring the tx remains bumped. For example, the fee-bumping child could disappear
-    // due to a replacement.
-    // Checking of fee for MNHF_SIGNAL should be skipped: mnhf does not have
-    // inputs, outputs, or fee
+    // Checking of fee for MNHF_SIGNAL should be skipped: MNHF signals have no
+    // inputs, outputs, or transaction fee.
     if (!tx.IsSpecialTxVersion() || tx.nType != TRANSACTION_MNHF_SIGNAL) {
         if (!bypass_limits && ws.m_modified_fees < m_pool.m_min_relay_feerate.GetFee(ws.m_vsize)) {
             return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "min relay fee not met",
-                                 strprintf("%d < %d", ws.m_modified_fees, m_pool.m_min_relay_feerate.GetFee(ws.m_vsize)));
+                                 strprintf("%d < %d", ws.m_modified_fees,
+                                           m_pool.m_min_relay_feerate.GetFee(ws.m_vsize)));
         }
-        // No individual transactions are allowed below the mempool min feerate except from disconnected
-        // blocks and transactions in a package. Package transactions will be checked using package
-        // feerate later.
-        if (!bypass_limits && !args.m_package_feerates && !CheckFeeRate(ws.m_vsize, ws.m_modified_fees, state)) return false;
+        if (!bypass_limits && !args.m_package_feerates &&
+            !CheckFeeRate(ws.m_vsize, ws.m_modified_fees, state)) {
+            return false;
+        }
     }
 
-    // Calculate in-mempool ancestors, up to a limit.
-    auto ancestors{m_pool.CalculateMemPoolAncestors(*entry, m_limits)};
-    if (!ancestors) {
-        // If CalculateMemPoolAncestors fails second time, we want the original error string.
-        std::string dummy_err_string;
-        // If the new transaction is relatively small (up to 40k weight)
-        // and has at most one ancestor (ie ancestor limit of 2, including
-        // the new transaction), allow it if its parent has exactly the
-        // descendant limit descendants.
-        //
-        // This allows protocols which rely on distrusting counterparties
-        // being able to broadcast descendants of an unconfirmed transaction
-        // to be secure by simply only having two immediately-spendable
-        // outputs - one for each counterparty. For more info on the uses for
-        // this, see https://lists.linuxfoundation.org/pipermail/bitcoin-dev/2018-November/016518.html
-        CTxMemPool::Limits cpfp_carve_out_limits{
-            .ancestor_count = 2,
-            .ancestor_size_vbytes = m_limits.ancestor_size_vbytes,
-            .descendant_count = m_limits.descendant_count + 1,
-            .descendant_size_vbytes = m_limits.descendant_size_vbytes + EXTRA_DESCENDANT_TX_SIZE_LIMIT,
-        };
-        const auto error_message{util::ErrorString(ancestors).original};
-        if (ws.m_vsize > EXTRA_DESCENDANT_TX_SIZE_LIMIT) {
-            return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "too-long-mempool-chain", error_message);
-        }
-        ancestors = m_pool.CalculateMemPoolAncestors(*entry, cpfp_carve_out_limits);
-        if (!ancestors) return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "too-long-mempool-chain", error_message);
+    if (!m_changeset->CheckMemPoolPolicyLimits()) {
+        return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "too-large-cluster");
     }
-
 
     // check special TXs after all the other checks. If we'd do this before the other checks, we might end up
     // DoS scoring a node for non-critical errors, e.g. duplicate keys because a TX is received that was already
@@ -1041,9 +1023,6 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     if (m_pool.existsProviderTxConflict(tx)) {
         return state.Invalid(TxValidationResult::TX_CONFLICT, "protx-dup");
     }
-
-    ws.m_ancestors = *ancestors;
-
 
     // The check above compares operator keys per BLS encoding, so it cannot see a second in-flight
     // transaction claiming the same key under the other one. Keeping such a pair out of the mempool
@@ -1645,12 +1624,6 @@ static std::pair<CAmount, CAmount> GetBlockSubsidyHelper(int nPrevBits, int nPre
 
     assert(consensusParams.MoneyRange(nSubsidy));
     return {nSubsidy, 0};
-}
-
-CAmount GetSuperblockSubsidyInner(int nPrevBits, int nPrevHeight, const Consensus::Params& consensusParams, bool fV20Active)
-{
-    const auto [nSubsidy, nSuperblock] = GetBlockSubsidyHelper(nPrevBits, nPrevHeight, consensusParams, fV20Active);
-    return nSuperblock;
 }
 
 CAmount GetBlockSubsidyInner(int nPrevBits, int nPrevHeight, const Consensus::Params& consensusParams, bool fV20Active)
@@ -3377,7 +3350,7 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
              Ticks<MillisecondsDouble>(time_chainstate) / num_blocks_total);
     // Remove conflicting transactions from the mempool.
     if (m_mempool) {
-        m_mempool->removeForBlock(blockConnecting.vtx, pindexNew->nHeight);
+        m_mempool->removeForBlock(blockConnecting.vtx);
         disconnectpool.removeForBlock(blockConnecting.vtx);
     }
     // Update m_chain & related variables.

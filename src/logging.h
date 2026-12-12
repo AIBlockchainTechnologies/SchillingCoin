@@ -1,5 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
-// Copyright (c) 2009-present The Bitcoin Core developers
+// Copyright (c) 2009-2026 The Bitcoin Core developers
+// Copyright (c) 2026 The SchillingCoin developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -282,5 +283,22 @@ namespace BCLog {
 } // namespace BCLog
 
 BCLog::Logger& LogInstance();
+
+template<typename... Args>
+int errorN(int n, const char* fmt, const Args&... args)
+{
+    const std::string format{fmt};
+    LogError("%s\n", tfm::format(tfm::RuntimeFormat{format}, args...));
+    return n;
+}
+
+template<typename... Args>
+int errorN(int n, std::string& error, const char* func, const char* fmt, const Args&... args)
+{
+    const std::string format{fmt};
+    error = tfm::format(tfm::RuntimeFormat{format}, args...);
+    LogError("%s\n", std::string{func} + ": " + error);
+    return n;
+}
 
 #endif // SCHILLINGCOIN_LOGGING_H

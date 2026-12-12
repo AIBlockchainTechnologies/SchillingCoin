@@ -95,6 +95,7 @@ static BlockAssembler::Options ClampOptions(BlockAssembler::Options options)
 {
     options.nBlockMaxSize =
         std::clamp<size_t>(options.nBlockMaxSize, 1000, DEFAULT_BLOCK_MAX_SIZE);
+    options.nBlockMaxSigOps = MaxBlockSigOps();
     return options;
 }
 
@@ -143,14 +144,124 @@ BlockAssembler::BlockAssembler(
 
 void BlockAssembler::resetBlock()
 {
-    inBlock.clear();
-
     // Reserve space for coinbase/coinstake and block overhead.
     nBlockSize = 1000;
     nBlockSigOps = 100;
 
     nBlockTx = 0;
     nFees = 0;
+}
+
+bool BlockAssembler::TestChunkBlockLimits(
+    uint64_t chunk_size,
+    uint64_t chunk_sigops) const
+{
+    if (nBlockSize + chunk_size >= m_options.nBlockMaxSize) {
+        return false;
+    }
+
+    if (nBlockSigOps + chunk_sigops >= m_options.nBlockMaxSigOps) {
+        return false;
+    }
+
+    return true;
+}
+
+bool BlockAssembler::TestChunkTransactions(
+    const std::vector<CTxMemPoolEntry::CTxMemPoolEntryRef>& transactions) const
+{
+    for (const CTxMemPoolEntry& entry : transactions) {
+        const CTransaction& tx = entry.GetTx();
+
+        if (!IsFinalTx(tx, nHeight, m_lock_time_cutoff)) {
+            return false;
+        }
+
+        if (!tx.vin.empty() &&
+            !m_clhandler.IsTxSafeForMining(tx.GetHash())) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void BlockAssembler::AddToBlock(const CTxMemPoolEntry& entry)
+{
+    pblocktemplate->block.vtx.emplace_back(entry.GetSharedTx());
+    pblocktemplate->vTxFees.push_back(entry.GetFee());
+    pblocktemplate->vTxSigOps.push_back(entry.GetSigOpCost());
+
+    nBlockSize += entry.GetTxSize();
+    ++nBlockTx;
+    nBlockSigOps += entry.GetSigOpCost();
+    nFees += entry.GetFee();
+
+    if (gArgs.GetBoolArg("-printpriority", DEFAULT_PRINTPRIORITY)) {
+        LogPrintf(
+            "fee rate %s txid %s\n",
+            CFeeRate(entry.GetModifiedFee(), entry.GetTxSize()).ToString(),
+            entry.GetTx().GetHash().ToString());
+    }
+}
+
+void BlockAssembler::addChunks()
+{
+    const int64_t MAX_CONSECUTIVE_FAILURES = 1000;
+    constexpr uint64_t BLOCK_FULL_ENOUGH_SIZE_DELTA = 1000;
+
+    int64_t nConsecutiveFailed = 0;
+    std::vector<CTxMemPoolEntry::CTxMemPoolEntryRef> selected_transactions;
+    selected_transactions.reserve(MAX_CLUSTER_COUNT_LIMIT);
+
+    FeePerWeight chunk_feerate =
+        m_mempool->GetBlockBuilderChunk(selected_transactions);
+
+    while (!selected_transactions.empty()) {
+        const FeePerVSize chunk_feerate_vsize =
+            ToFeePerVSize(chunk_feerate);
+        const CFeeRate chunk_fee_rate{
+            chunk_feerate_vsize.fee,
+            chunk_feerate_vsize.size};
+
+        if (chunk_fee_rate < m_options.blockMinFeeRate) {
+            return;
+        }
+
+        uint64_t chunk_size = 0;
+        uint64_t chunk_sigops = 0;
+
+        for (const CTxMemPoolEntry& entry : selected_transactions) {
+            chunk_size += entry.GetTxSize();
+            chunk_sigops += entry.GetSigOpCost();
+        }
+
+        if (!TestChunkBlockLimits(chunk_size, chunk_sigops) ||
+            !TestChunkTransactions(selected_transactions)) {
+            m_mempool->SkipBuilderChunk();
+            ++nConsecutiveFailed;
+
+            if (nConsecutiveFailed > MAX_CONSECUTIVE_FAILURES &&
+                nBlockSize + BLOCK_FULL_ENOUGH_SIZE_DELTA >
+                    m_options.nBlockMaxSize) {
+                return;
+            }
+        } else {
+            m_mempool->IncludeBuilderChunk();
+            nConsecutiveFailed = 0;
+
+            for (const CTxMemPoolEntry& entry : selected_transactions) {
+                AddToBlock(entry);
+            }
+
+            pblocktemplate->m_package_feerates.emplace_back(
+                chunk_feerate_vsize);
+        }
+
+        selected_transactions.clear();
+        chunk_feerate =
+            m_mempool->GetBlockBuilderChunk(selected_transactions);
+    }
 }
 
 static bool SolveProofOfStake(

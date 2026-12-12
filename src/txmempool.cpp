@@ -12,6 +12,11 @@
 #include <consensus/consensus.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
+#include <evo/deterministicmns.h>
+#include <evo/providertx.h>
+#include <evo/specialtx.h>
+#include <index/addressindex_util.h>
+#include <policy/fees.h>
 #include <policy/policy.h>
 #include <policy/settings.h>
 #include <random.h>
@@ -175,7 +180,8 @@ static CTxMemPool::Options&& Flatten(CTxMemPool::Options&& opts, bilingual_str& 
 }
 
 CTxMemPool::CTxMemPool(Options opts, bilingual_str& error)
-    : m_opts{Flatten(std::move(opts), error)}
+    : m_opts{Flatten(std::move(opts), error)},
+      m_dmnman{*Assert(m_opts.dmnman)}
 {
     m_txgraph = MakeTxGraph(
         /*max_cluster_count=*/m_opts.limits.cluster_count,
@@ -259,6 +265,267 @@ void CTxMemPool::addNewTransaction(CTxMemPool::txiter newit)
         entry.GetTxSize(),
         entry.GetFee()
     );
+
+    addUncheckedProTx(newit, tx);
+}
+
+void CTxMemPool::addAddressIndex(const CTxMemPoolEntry& entry, const CCoinsViewCache& view)
+{
+    if (!m_address_index_enabled) return;
+
+    LOCK(cs);
+    const CTransaction& tx = entry.GetTx();
+    std::vector<CMempoolAddressDeltaKey> inserted;
+
+    const uint256 txhash = tx.GetHash().ToUint256();
+    for (unsigned int j = 0; j < tx.vin.size(); j++) {
+        const CTxIn input = tx.vin[j];
+        const Coin& coin = view.AccessCoin(input.prevout);
+        const CTxOut &prevout = coin.out;
+
+        AddressType address_type{AddressType::UNKNOWN};
+        uint160 address_bytes;
+
+        if (!AddressBytesFromScript(prevout.scriptPubKey, address_type, address_bytes)) {
+            continue;
+        }
+
+        CMempoolAddressDeltaKey key(address_type, address_bytes, txhash, j, /* tx_spent */ true);
+        CMempoolAddressDelta delta(entry.GetTime(), prevout.nValue * -1, input.prevout.hash.ToUint256(), input.prevout.n);
+        mapAddress.insert(std::make_pair(key, delta));
+        inserted.push_back(key);
+    }
+
+    for (unsigned int k = 0; k < tx.vout.size(); k++) {
+        const CTxOut &out = tx.vout[k];
+
+        AddressType address_type{AddressType::UNKNOWN};
+        uint160 address_bytes;
+
+        if (!AddressBytesFromScript(out.scriptPubKey, address_type, address_bytes)) {
+            continue;
+        }
+
+        CMempoolAddressDeltaKey key(address_type, address_bytes, txhash, k, /* tx_spent */ false);
+        mapAddress.insert(std::make_pair(key, CMempoolAddressDelta(entry.GetTime(), out.nValue)));
+        inserted.push_back(key);
+    }
+
+    mapAddressInserted.insert(std::make_pair(txhash, inserted));
+}
+
+void CTxMemPool::getAddressIndex(const std::vector<CMempoolAddressDeltaKey>& addresses,
+                                 std::vector<CMempoolAddressDeltaEntry>& results) const
+{
+    LOCK(cs);
+    for (const auto& address : addresses) {
+        auto ait = mapAddress.lower_bound(address);
+        while (ait != mapAddress.end() && (*ait).first.m_address_bytes == address.m_address_bytes
+               && (*ait).first.m_address_type == address.m_address_type) {
+            results.emplace_back(*ait);
+            ait++;
+        }
+    }
+}
+
+void CTxMemPool::removeAddressIndex(const uint256 txhash)
+{
+    LOCK(cs);
+    if (auto it = mapAddressInserted.find(txhash); it != mapAddressInserted.end()) {
+        for (const auto& key : (*it).second) {
+            mapAddress.erase(key);
+        }
+        mapAddressInserted.erase(it);
+    }
+}
+
+void CTxMemPool::addSpentIndex(const CTxMemPoolEntry& entry, const CCoinsViewCache& view)
+{
+    if (!m_spent_index_enabled) return;
+
+    LOCK(cs);
+
+    const CTransaction& tx = entry.GetTx();
+    std::vector<CSpentIndexKey> inserted;
+
+    const uint256 txhash = tx.GetHash().ToUint256();
+    for (unsigned int j = 0; j < tx.vin.size(); j++) {
+        const CTxIn input = tx.vin[j];
+        const Coin& coin = view.AccessCoin(input.prevout);
+        const CTxOut &prevout = coin.out;
+
+        AddressType address_type{AddressType::UNKNOWN};
+        uint160 address_bytes;
+
+        if (!AddressBytesFromScript(prevout.scriptPubKey, address_type, address_bytes)) {
+            continue;
+        }
+
+        CSpentIndexKey key = CSpentIndexKey(input.prevout.hash.ToUint256(), input.prevout.n);
+        CSpentIndexValue value = CSpentIndexValue(txhash, j, -1, prevout.nValue, address_type, address_bytes);
+
+        mapSpent.insert(std::make_pair(key, value));
+        inserted.push_back(key);
+    }
+
+    mapSpentInserted.insert(make_pair(txhash, inserted));
+}
+
+bool CTxMemPool::getSpentIndex(const CSpentIndexKey& key, CSpentIndexValue& value) const
+{
+    LOCK(cs);
+    if (auto it = mapSpent.find(key); it != mapSpent.end()) {
+        value = it->second;
+        return true;
+    }
+    return false;
+}
+
+void CTxMemPool::removeSpentIndex(const uint256 txhash)
+{
+    LOCK(cs);
+    if (auto it = mapSpentInserted.find(txhash); it != mapSpentInserted.end()) {
+        for (const auto& key : (*it).second) {
+            mapSpent.erase(key);
+        }
+        mapSpentInserted.erase(it);
+    }
+}
+
+void CTxMemPool::addUncheckedProTx(indexed_transaction_set::iterator& newit, const CTransaction& tx)
+{
+    AssertLockHeld(cs);
+
+    const Txid& txid{tx.GetHash()};
+    const uint256& tx_hash{txid.ToUint256()};
+
+    if (tx.nType == TRANSACTION_PROVIDER_REGISTER) {
+        auto proTx = *Assert(GetTxPayload<CProRegTx>(tx));
+        if (!proTx.collateralOutpoint.hash.IsNull()) {
+            mapProTxRefs.emplace(tx_hash, proTx.collateralOutpoint.hash.ToUint256());
+        }
+        for (const auto& entry : proTx.netInfo->GetEntries()) {
+            mapProTxAddresses.emplace(entry, tx_hash);
+        }
+        if (proTx.IsShared()) {
+            // A shared registration has a null keyIDOwner. Its share-owner keys
+            // occupy the owner-key conflict namespace instead.
+            for (const auto& share : proTx.shares) {
+                mapProTxPubKeyIDs.emplace(share.keyIDOwner, tx_hash);
+            }
+        } else {
+            mapProTxPubKeyIDs.emplace(proTx.keyIDOwner, tx_hash);
+        }
+        mapProTxBlsPubKeyHashes.emplace(proTx.pubKeyOperator.GetHash(), tx_hash);
+        if (!proTx.collateralOutpoint.hash.IsNull()) {
+            mapProTxCollaterals.emplace(proTx.collateralOutpoint, tx_hash);
+        } else {
+            mapProTxCollaterals.emplace(COutPoint(txid, proTx.collateralOutpoint.n), tx_hash);
+        }
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SERVICE) {
+        auto proTx = *Assert(GetTxPayload<CProUpServTx>(tx));
+        mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
+        // Without a masternode to take the key from, any registrar update evicts it.
+        if (auto dmn = m_dmnman.GetListAtChainTip().GetMN(proTx.proTxHash)) {
+            newit->validForProTxKey = ::SerializeHash(dmn->pdmnState->pubKeyOperator);
+        }
+        for (const auto& entry : proTx.netInfo->GetEntries()) {
+            mapProTxAddresses.emplace(entry, tx_hash);
+        }
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_REGISTRAR) {
+        auto proTx = *Assert(GetTxPayload<CProUpRegTx>(tx));
+        mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
+        mapProTxBlsPubKeyHashes.emplace(proTx.pubKeyOperator.GetHash(), tx_hash);
+        auto dmn = Assert(m_dmnman.GetListAtChainTip().GetMN(proTx.proTxHash));
+        newit->validForProTxKey = ::SerializeHash(dmn->pdmnState->pubKeyOperator);
+        if (dmn->pdmnState->pubKeyOperator != proTx.pubKeyOperator) {
+            newit->isKeyChangeProTx = true;
+        }
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_REVOKE) {
+        auto proTx = *Assert(GetTxPayload<CProUpRevTx>(tx));
+        mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
+        auto dmn = Assert(m_dmnman.GetListAtChainTip().GetMN(proTx.proTxHash));
+        newit->validForProTxKey = ::SerializeHash(dmn->pdmnState->pubKeyOperator);
+        if (dmn->pdmnState->pubKeyOperator.Get() != CBLSPublicKey()) {
+            newit->isKeyChangeProTx = true;
+        }
+    } else if (tx.nType == TRANSACTION_PROVIDER_DISSOLVE) {
+        // Tracking the dissolution as a reference lets block connection evict
+        // pending updates and competing dissolutions for this masternode.
+        auto proTx = *Assert(GetTxPayload<CProDisTx>(tx));
+        mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SHARE) {
+        auto proTx = *Assert(GetTxPayload<CProUpShareTx>(tx));
+        mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SHARED_REGISTRAR) {
+        auto proTx = *Assert(GetTxPayload<CProUpSharedRegTx>(tx));
+        mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
+        mapProTxBlsPubKeyHashes.emplace(proTx.pubKeyOperator.GetHash(), tx_hash);
+        auto dmn = Assert(m_dmnman.GetListAtChainTip().GetMN(proTx.proTxHash));
+        if (dmn->pdmnState->pubKeyOperator != proTx.pubKeyOperator) {
+            newit->isKeyChangeProTx = true;
+        }
+    }
+}
+
+void CTxMemPool::removeUncheckedProTx(const CTransaction& tx)
+{
+    AssertLockHeld(cs);
+    auto eraseProTxRef = [&](const uint256& proTxHash, const uint256& txHash) {
+        auto its = mapProTxRefs.equal_range(proTxHash);
+        for (auto it = its.first; it != its.second;) {
+            if (it->second == txHash) {
+                it = mapProTxRefs.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    };
+
+    const Txid& txid{tx.GetHash()};
+    const uint256& tx_hash{txid.ToUint256()};
+    if (tx.nType == TRANSACTION_PROVIDER_REGISTER) {
+        auto proTx = *Assert(GetTxPayload<CProRegTx>(tx));
+        if (!proTx.collateralOutpoint.IsNull()) {
+            eraseProTxRef(tx_hash, proTx.collateralOutpoint.hash.ToUint256());
+        }
+        for (const auto& entry : proTx.netInfo->GetEntries()) {
+            mapProTxAddresses.erase(entry);
+        }
+        if (proTx.IsShared()) {
+            for (const auto& share : proTx.shares) {
+                mapProTxPubKeyIDs.erase(share.keyIDOwner);
+            }
+        } else {
+            mapProTxPubKeyIDs.erase(proTx.keyIDOwner);
+        }
+        mapProTxBlsPubKeyHashes.erase(proTx.pubKeyOperator.GetHash());
+        mapProTxCollaterals.erase(proTx.collateralOutpoint);
+        mapProTxCollaterals.erase(COutPoint(txid, proTx.collateralOutpoint.n));
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SERVICE) {
+        auto proTx = *Assert(GetTxPayload<CProUpServTx>(tx));
+        eraseProTxRef(proTx.proTxHash, tx_hash);
+        for (const auto& entry : proTx.netInfo->GetEntries()) {
+            mapProTxAddresses.erase(entry);
+        }
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_REGISTRAR) {
+        auto proTx = *Assert(GetTxPayload<CProUpRegTx>(tx));
+        eraseProTxRef(proTx.proTxHash, tx_hash);
+        mapProTxBlsPubKeyHashes.erase(proTx.pubKeyOperator.GetHash());
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_REVOKE) {
+        auto proTx = *Assert(GetTxPayload<CProUpRevTx>(tx));
+        eraseProTxRef(proTx.proTxHash, tx_hash);
+    } else if (tx.nType == TRANSACTION_PROVIDER_DISSOLVE) {
+        auto proTx = *Assert(GetTxPayload<CProDisTx>(tx));
+        eraseProTxRef(proTx.proTxHash, tx_hash);
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SHARE) {
+        auto proTx = *Assert(GetTxPayload<CProUpShareTx>(tx));
+        eraseProTxRef(proTx.proTxHash, tx_hash);
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SHARED_REGISTRAR) {
+        auto proTx = *Assert(GetTxPayload<CProUpSharedRegTx>(tx));
+        eraseProTxRef(proTx.proTxHash, tx_hash);
+        mapProTxBlsPubKeyHashes.erase(proTx.pubKeyOperator.GetHash());
+    }
 }
 
 void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason)
@@ -299,11 +566,21 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason)
         txns_randomized.clear();
     }
 
+    const uint256& hash = it->GetTx().GetHash().ToUint256();
+
+    removeUncheckedProTx(it->GetTx());
+
     totalTxSize -= it->GetTxSize();
     m_total_fee -= it->GetFee();
     cachedInnerUsage -= it->DynamicMemoryUsage();
     mapTx.erase(it);
     nTransactionsUpdated++;
+
+    if (m_opts.estimator) {
+        m_opts.estimator->removeTx(hash, false);
+    }
+    removeAddressIndex(hash);
+    removeSpentIndex(hash);
 }
 
 // Calculates descendants of given entry and adds to setDescendants.
