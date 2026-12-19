@@ -58,7 +58,6 @@ const std::string PART_SXKEYMETADATA{"sxkm"};
 const std::string PART_WALLETSETTING{"wset"};
 
 } // namespace DBKeys
-} // namespace wallet
 
 //
 // WalletBatch
@@ -1464,8 +1463,6 @@ bool WalletBatch::ReadZSCHSeed(const uint256& hashSeed, std::vector<unsigned cha
 {
     return m_batch->Read(std::make_pair(std::string("dzs"), hashSeed), seed);
 }
-
-namespace wallet {
 
 std::unique_ptr<WalletDatabase> CreateMockWalletDatabaseBDB()
 {

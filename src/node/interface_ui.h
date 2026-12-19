@@ -7,6 +7,8 @@
 #ifndef SCHILLINGCOIN_NODE_INTERFACE_UI_H
 #define SCHILLINGCOIN_NODE_INTERFACE_UI_H
 
+#include <util/btcsignals.h>
+
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -17,12 +19,6 @@ enum class SynchronizationState;
 struct bilingual_str;
 
 class CDeterministicMNList;
-
-namespace boost {
-namespace signals2 {
-class connection;
-}
-} // namespace boost
 
 /** Signals for UI communication. */
 class CClientUIInterface
@@ -71,60 +67,57 @@ public:
         MSG_ERROR = (ICON_ERROR | BTN_OK | MODAL)
     };
 
-#define ADD_SIGNALS_DECL_WRAPPER(signal_name, rtype, args...)                              \
-    rtype signal_name(args);                                                               \
-    using signal_name##Sig = rtype(args);                                                  \
-    boost::signals2::connection signal_name##_connect(std::function<signal_name##Sig> fn);
-
     /** Show message box. */
-    ADD_SIGNALS_DECL_WRAPPER(ThreadSafeMessageBox, bool, const bilingual_str& message, const std::string& caption, unsigned int style);
+    btcsignals::signal<void(const bilingual_str& message, unsigned int style)> ThreadSafeMessageBox;
 
-    /** If possible, ask the user a question. If not, falls back to ThreadSafeMessageBox(noninteractive_message, caption, style) and returns false. */
-    ADD_SIGNALS_DECL_WRAPPER(ThreadSafeQuestion, bool, const bilingual_str& message, const std::string& noninteractive_message, const std::string& caption, unsigned int style);
+    /** If possible, ask the user a question. If not, falls back to ThreadSafeMessageBox(noninteractive_message, style) and returns false. */
+    btcsignals::signal<bool(const bilingual_str& message, const std::string& noninteractive_message, unsigned int style), btcsignals::any_of> ThreadSafeQuestion;
 
     /** Progress message during initialization. */
-    ADD_SIGNALS_DECL_WRAPPER(InitMessage, void, const std::string& message);
+    btcsignals::signal<void(const std::string& message)> InitMessage;
 
-    /** Wallet client created. */
-    ADD_SIGNALS_DECL_WRAPPER(InitWallet, void, );
+    /** Wallet loader created. */
+    btcsignals::signal<void()> InitWallet;
 
     /** Number of network connections changed. */
-    ADD_SIGNALS_DECL_WRAPPER(NotifyNumConnectionsChanged, void, int newNumConnections);
+    btcsignals::signal<void(int newNumConnections)> NotifyNumConnectionsChanged;
 
     /** Network activity state changed. */
-    ADD_SIGNALS_DECL_WRAPPER(NotifyNetworkActiveChanged, void, bool networkActive);
+    btcsignals::signal<void(bool networkActive)> NotifyNetworkActiveChanged;
 
     /**
      * Status bar alerts changed.
      */
-    ADD_SIGNALS_DECL_WRAPPER(NotifyAlertChanged, void, );
+    btcsignals::signal<void()> NotifyAlertChanged;
 
     /**
      * Show progress e.g. for verifychain.
      * resume_possible indicates shutting down now will result in the current progress action resuming upon restart.
      */
-    ADD_SIGNALS_DECL_WRAPPER(ShowProgress, void, const std::string& title, int nProgress, bool resume_possible);
+    btcsignals::signal<void(const std::string& title, int nProgress, bool resume_possible)> ShowProgress;
 
     /** New block has been accepted */
-    ADD_SIGNALS_DECL_WRAPPER(NotifyBlockTip, void, SynchronizationState, const CBlockIndex*);
+    btcsignals::signal<void(SynchronizationState, const CBlockIndex& block, double verification_progress)> NotifyBlockTip;
 
     /** New chainlock block has been accepted */
-    ADD_SIGNALS_DECL_WRAPPER(NotifyChainLock, void, const std::string& bestChainLockHash, int bestChainLockHeight);
+    btcsignals::signal<void(const std::string& bestChainLockHash, int bestChainLockHeight)> NotifyChainLock;
 
     /** Best header has changed */
-    ADD_SIGNALS_DECL_WRAPPER(NotifyHeaderTip, void, SynchronizationState, int64_t height, int64_t timestamp);
+    btcsignals::signal<void(SynchronizationState, int64_t height, int64_t timestamp, bool presync)> NotifyHeaderTip;
 
     /** Masternode list has changed */
-    ADD_SIGNALS_DECL_WRAPPER(NotifyMasternodeListChanged, void, const CDeterministicMNList&, const CBlockIndex*);
+    btcsignals::signal<void(const CDeterministicMNList&, const CBlockIndex*)> NotifyMasternodeListChanged;
 
     /** InstantSend data changed */
-    ADD_SIGNALS_DECL_WRAPPER(NotifyInstantSendChanged, void);
+    btcsignals::signal<void()> NotifyInstantSendChanged;
 
     /** Additional data sync progress changed */
-    ADD_SIGNALS_DECL_WRAPPER(NotifyAdditionalDataSyncProgressChanged, void, double nSyncProgress);
+    btcsignals::signal<void(double nSyncProgress)> NotifyAdditionalDataSyncProgressChanged;
 
     /** Banlist did change. */
-    ADD_SIGNALS_DECL_WRAPPER(BannedListChanged, void, void);
+    btcsignals::signal<void(void)> BannedListChanged;
+
+    btcsignals::signal<void(bool)> NotifyWaitingForDevice;
 };
 
 /** Show warning message **/

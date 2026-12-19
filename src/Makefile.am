@@ -133,7 +133,6 @@ SCHILLINGCOIN_CORE_H = \
   common/args.h \
   common/bloom.h \
   common/messages.h \
-  common/run_command.h \
   common/settings.h \
   common/system.h \
   common/types.h \
@@ -155,12 +154,10 @@ SCHILLINGCOIN_CORE_H = \
   core_io.h \
   core_memusage.h \
   cuckoocache.h \
-  crypter.h \
   dbwrapper.h \
   deploymentinfo.h \
   deploymentstatus.h \
   evo/specialtx.h \
-  external_signer.h \
   hash.h \
   httprpc.h \
   httpserver.h \
@@ -326,7 +323,6 @@ SCHILLINGCOIN_CORE_H = \
   util/overflow.h \
   util/readwritefile.h \
   util/serfloat.h \
-  util/settings.h \
   util/btcsignals.h \
   util/signalinterrupt.h \
   util/sock.h \
@@ -352,9 +348,9 @@ SCHILLINGCOIN_CORE_H = \
   wallet/coincontrol.h \
   wallet/coinselection.h \
   wallet/context.h \
+  wallet/crypter.h \
   wallet/db.h \
   wallet/dump.h \
-  wallet/external_signer_scriptpubkeyman.h \
   wallet/fees.h \
   wallet/hdchain.h \
   wallet/hdwallet.h \
@@ -521,7 +517,6 @@ libschillingcoin_node_a_SOURCES = \
   pow.cpp \
   rest.cpp \
   rpc/blockchain.cpp \
-  rpc/external_signer.cpp \
   rpc/fees.cpp \
   rpc/json_help.cpp \
   rpc/masternode.cpp \
@@ -627,7 +622,6 @@ libschillingcoin_wallet_a_SOURCES = \
   wallet/context.cpp \
   wallet/db.cpp \
   wallet/dump.cpp \
-  wallet/external_signer_scriptpubkeyman.cpp \
   wallet/feebumper.cpp \
   wallet/fees.cpp \
   wallet/hdchain.cpp \
@@ -819,7 +813,6 @@ libschillingcoin_common_a_SOURCES = \
   common/init.cpp \
   common/interfaces.cpp \
   common/messages.cpp \
-  common/run_command.cpp \
   common/settings.cpp \
   common/system.cpp \
   common/url.cpp \
@@ -832,7 +825,6 @@ libschillingcoin_common_a_SOURCES = \
   evo/netinfo.cpp \
   evo/providertx_util.cpp \
   evo/specialtx.cpp \
-  external_signer.cpp \
   hash.cpp \
   wallet/hdchain.cpp \
   kernel/chainparams.cpp \
@@ -924,7 +916,6 @@ libschillingcoin_util_a_SOURCES = \
   util/rbf.cpp \
   util/readwritefile.cpp \
   util/serfloat.cpp \
-  util/settings.cpp \
   util/signalinterrupt.cpp \
   util/sock.cpp \
   util/spanparsing.cpp \

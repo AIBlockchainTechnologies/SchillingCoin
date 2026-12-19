@@ -6,7 +6,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "chain.h"
-#include "legacy/stakemodifier.h"  // for ComputeNextStakeModifier
 
 #include <util/log.h>
 
@@ -163,22 +162,6 @@ void CBlockIndex::SetStakeModifier(const uint64_t nStakeModifier, bool fGenerate
     if (fGeneratedStakeModifier) {
         nFlags |= BLOCK_STAKE_MODIFIER;
     }
-}
-
-// Generates and sets a new V1 stake modifier
-void CBlockIndex::SetNewStakeModifier()
-{
-    if (!SetStakeEntropyBit(GetStakeEntropyBit())) {
-        LogError("%s: SetStakeEntropyBit() failed\n", __func__);
-    }
-
-    uint64_t nStakeModifier{0};
-    bool fGeneratedStakeModifier{false};
-    if (!ComputeNextStakeModifier(pprev, nStakeModifier, fGeneratedStakeModifier)) {
-        LogError("%s: ComputeNextStakeModifier() failed\n", __func__);
-    }
-
-    SetStakeModifier(nStakeModifier, fGeneratedStakeModifier);
 }
 
 // Sets V2 stake modifier

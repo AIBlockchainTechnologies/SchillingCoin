@@ -7,6 +7,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "legacy/stakemodifier.h"
+#include "node/blockstorage.h"
 #include "util/log.h"
 #include "validation.h"
 
@@ -29,18 +30,17 @@ static int64_t GetStakeModifierSelectionIntervalSection(int nSection)
 // select a block from the candidate blocks in vSortedByTimestamp, excluding
 // already selected blocks in vSelectedBlocks, and with timestamp up to
 // nSelectionIntervalStop.
-static bool SelectBlockFromCandidates(std::vector<std::pair<int64_t, uint256> >& vSortedByTimestamp, std::map<uint256, const CBlockIndex*>& mapSelectedBlocks, int64_t nSelectionIntervalStop, uint64_t nStakeModifierPrev, const CBlockIndex** pindexSelected)
+static bool SelectBlockFromCandidates(std::vector<std::pair<int64_t, uint256> >& vSortedByTimestamp, std::map<uint256, const CBlockIndex*>& mapSelectedBlocks, int64_t nSel*ctionIntervalStop, uint64_t nStake*odifierPrev, const CBlockIndex** pindexSelected, const node::BlockManager& blockman)
 {
     bool fModifierV2 = false;
     bool fFirstRun = true;
     bool fSelected = false;
-    uint256 hashBest;
+    arith_uint256 hashBest = ARITH_UINT256_ZERO;
     *pindexSelected = (const CBlockIndex*)0;
     for (const auto& item : vSortedByTimestamp) {
-        if (!mapBlockIndex.count(item.second))
+        const CBlockIndex* pindex = blockman.LookupBlockIndex(item.second);
+        if (!pindex)
             return error("%s : failed to find block index for candidate block %s", __func__, item.second.ToString().c_str());
-
-        const CBlockIndex* pindex = mapBlockIndex[item.second];
         if (fSelected && pindex->GetBlockTime() > nSelectionIntervalStop)
             break;
 
@@ -62,7 +62,7 @@ static bool SelectBlockFromCandidates(std::vector<std::pair<int64_t, uint256> >&
 
         CDataStream ss(SER_GETHASH, 0);
         ss << hashProof << nStakeModifierPrev;
-        uint256 hashSelection = Hash(ss);
+        arith_uint256 hashSelection = UintToArith256(Hash(ss));
 
         // the selection hash is divided by 2**32 so that proof-of-stake block
         // is always favored over proof-of-work block. this is to preserve
@@ -105,7 +105,7 @@ static bool GetOldModifier(const CBlockIndex* pindexFrom, const CBlockIndex* pin
     }
 
     CChain candidate_chain;
-    candidate_chain.SetTip(const_cast<CBlockIndex*>(pindexPrev));
+    candidate_chain.SetTip(*const_cast<CBlockIndex*>(pindexPrev));
 
     if (!candidate_chain.Contains(pindexFrom)) {
         return error(
@@ -176,7 +176,7 @@ bool GetOldStakeModifier(CStakeInput* stake, const CBlockIndex* pindexPrev, uint
 // block. This is to make it difficult for an attacker to gain control of
 // additional bits in the stake modifier, even after generating a chain of
 // blocks.
-bool ComputeNextStakeModifier(const CBlockIndex* pindexPrev, uint64_t& nStakeModifier, bool& fGeneratedStakeModifier)
+bool ComputeNextStakeModifier(const CBlockIndex* pindexPrev, uint64_t& nStakeModifier, bool& fGeneratedStakeModifier, const node::BlockManager& blockman)
 {
     nStakeModifier = 0;
     fGeneratedStakeModifier = false;
@@ -231,7 +231,7 @@ bool ComputeNextStakeModifier(const CBlockIndex* pindexPrev, uint64_t& nStakeMod
         nSelectionIntervalStop += GetStakeModifierSelectionIntervalSection(nRound);
 
         // select a block from the candidates of current round
-        if (!SelectBlockFromCandidates(vSortedByTimestamp, mapSelectedBlocks, nSelectionIntervalStop, nStakeModifier, &pindex))
+        if (!SelectBlockFromCandidates(vSortedByTimestamp, mapSelectedBlocks, nSelectionIntervalStop, nStakeModifier, &pindex, blockman))
             return error("%s : unable to select block at round %d", __func__, nRound);
 
         // write the entropy bit of the selected block

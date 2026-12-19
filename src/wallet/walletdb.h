@@ -25,17 +25,21 @@
 #include <utility>
 #include <vector>
 
-class CAccount;
-class CAccountingEntry;
 struct CBlockLocator;
 class CHDWalletDB;
-class CKeyPool;
-class CMasterKey;
 class CScript;
-class CWallet;
-class CWalletTx;
 class uint160;
 class uint256;
+
+namespace wallet {
+
+class CAccount;
+class CAccountingEntry;
+class CKeyPool;
+class CMasterKey;
+class CWallet;
+class CWalletTx;
+struct WalletContext;
 
 /** Error statuses for the wallet database.
  * Values are ordered by severity. When multiple errors occur, the most
@@ -51,9 +55,6 @@ enum class DBErrors : int
     LOAD_FAIL = 5,
     CORRUPT = 6,
 };
-
-namespace wallet {
-struct WalletContext;
 
 namespace DBKeys {
 
@@ -76,7 +77,6 @@ extern const std::string PART_SXKEYMETADATA;
 extern const std::string PART_WALLETSETTING;
 
 } // namespace DBKeys
-} // namespace wallet
 
 class CKeyMetadata
 {
@@ -332,9 +332,7 @@ bool RunWithinTxn(wallet::WalletDatabase& database, std::string_view process_des
 bool AutoBackupWallet(CWallet& wallet, std::string& strBackupWarning, std::string& strBackupError);
 
 //! Compacts BDB state so that wallet.dat is self-contained (if there are changes)
-void MaybeCompactWalletDB(wallet::WalletContext& context);
-
-namespace wallet {
+void MaybeCompactWalletDB(WalletContext& context);
 
 /** Return an object providing access to a temporary in-memory BDB database. */
 std::unique_ptr<WalletDatabase> CreateMockWalletDatabaseBDB();

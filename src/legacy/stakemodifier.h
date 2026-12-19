@@ -9,12 +9,19 @@
 #ifndef SCHILLINGCOIN_LEGACY_MODIFIER_H
 #define SCHILLINGCOIN_LEGACY_MODIFIER_H
 
+
 #include "chain.h"
 #include "stakeinput.h"
+
+namespace node {
+class BlockManager;
+}
 
 // Historical modifier-v1 compatibility.
 bool GetOldStakeModifier(CStakeInput* stake, const CBlockIndex* pindexPrev, uint64_t& nStakeModifier);
 
-bool ComputeNextStakeModifier(const CBlockIndex* pindexPrev, uint64_t& nStakeModifier, bool& fGeneratedStakeModifier);
+
+bool ComputeNextStakeModifier(const CBlockIndex* pindexPrev, uint64_t& nStakeModifier, bool& fGeneratedStakeModifier, const node::BlockManager& blockman);
+
 
 #endif // SCHILLINGCOIN_LEGACY_MODIFIER_H

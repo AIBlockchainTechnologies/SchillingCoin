@@ -1,4 +1,5 @@
 // Copyright (c) 2011-present The Bitcoin Core developers
+// Copyright (c) 2026 The SchillingCoin developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -675,46 +676,4 @@ RPCMethod listlabels()
     };
 }
 
-
-#ifdef ENABLE_EXTERNAL_SIGNER
-RPCMethod walletdisplayaddress()
-{
-    return RPCMethod{
-        "walletdisplayaddress",
-        "Display address on an external signer for verification.",
-        {
-            {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "bitcoin address to display"},
-        },
-        RPCResult{
-            RPCResult::Type::OBJ,"","",
-            {
-                {RPCResult::Type::STR, "address", "The address as confirmed by the signer"},
-            }
-        },
-        RPCExamples{""},
-        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
-        {
-            std::shared_ptr<CWallet> const wallet = GetWalletForJSONRPCRequest(request);
-            if (!wallet) return UniValue::VNULL;
-            CWallet* const pwallet = wallet.get();
-
-            LOCK(pwallet->cs_wallet);
-
-            CTxDestination dest = DecodeDestination(request.params[0].get_str());
-
-            // Make sure the destination is valid
-            if (!IsValidDestination(dest)) {
-                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid address");
-            }
-
-            util::Result<void> res = pwallet->DisplayAddress(dest);
-            if (!res) throw JSONRPCError(RPC_MISC_ERROR, util::ErrorString(res).original);
-
-            UniValue result(UniValue::VOBJ);
-            result.pushKV("address", request.params[0].get_str());
-            return result;
-        }
-    };
-}
-#endif // ENABLE_EXTERNAL_SIGNER
 } // namespace wallet

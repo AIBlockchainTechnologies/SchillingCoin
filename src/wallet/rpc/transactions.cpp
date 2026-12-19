@@ -14,7 +14,7 @@
 using interfaces::FoundBlock;
 
 namespace wallet {
-static void WalletTxToJSON(const CWallet& wallet, const CWalletTx& wtx, UniValue& entry)
+void WalletTxToJSON(const CWallet& wallet, const CWalletTx& wtx, UniValue& entry, bool fFilterMode)
     EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
     AssertLockHeld(wallet.cs_wallet);
@@ -52,8 +52,11 @@ static void WalletTxToJSON(const CWallet& wallet, const CWalletTx& wtx, UniValue
     entry.pushKV("time", wtx.GetTxTime());
     entry.pushKV("timereceived", int64_t{wtx.nTimeReceived});
 
-    for (const std::pair<const std::string, std::string>& item : wtx.mapValue)
-        entry.pushKV(item.first, item.second);
+    if (!fFilterMode) {
+        for (const std::pair<const std::string, std::string>& item : wtx.mapValue) {
+            entry.pushKV(item.first, item.second);
+        }
+    }
 }
 
 struct tallyitem

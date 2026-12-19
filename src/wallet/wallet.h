@@ -11,7 +11,7 @@
 
 #include "consensus/amount.h"
 #include "consensus/tx_verify.h"
-#include "crypter.h"
+#include <wallet/crypter.h>
 #include "kernel.h"
 #include "key.h"
 #include "key_io.h"
@@ -118,15 +118,18 @@ static const bool DEFAULT_FLUSHWALLET = true;
 
 extern const char * DEFAULT_WALLET_DAT;
 
+class CScript;
+class Chainstate;
+
+namespace wallet {
 class CAccountingEntry;
 class CCoinControl;
 class COutput;
 class CReserveKey;
-class CScript;
 class CStakeableOutput;
 class CWalletTx;
-class Chainstate;
 class WalletRescanReserver;
+} // namespace wallet
 
 namespace interfaces {
 class Wallet;

@@ -32,6 +32,7 @@
 #include <kernel/disconnected_transactions.h>
 #include <kernel/mempool_entry.h>
 #include <kernel.h>
+#include <legacy/stakemodifier.h>
 #include <logging.h>
 #include <logging/timer.h>
 #include <node/blockstorage.h>
@@ -4158,9 +4159,18 @@ void ChainstateManager::ReceivedBlockTransactions(const CBlock& block, CBlockInd
         pindexNew->SetProofOfStake();
     }
 
+    if (!pindexNew->SetStakeEntropyBit(pindexNew->GetStakeEntropyBit())) {
+        LogError("%s: SetStakeEntropyBit() failed\n", __func__);
+    }
+
     const Consensus::Params& consensus{m_options.chainparams.GetConsensus()};
     if (!consensus.IsStakeModifierV2(pindexNew->nHeight)) {
-        pindexNew->SetNewStakeModifier();
+        uint64_t nStakeModifier{0};
+        bool fGeneratedStakeModifier{false};
+        if (!ComputeNextStakeModifier(pindexNew->pprev, nStakeModifier, fGeneratedStakeModifier, m_blockman)) {
+            LogError("%s: ComputeNextStakeModifier() failed\n", __func__);
+        }
+        pindexNew->SetStakeModifier(nStakeModifier, fGeneratedStakeModifier);
     } else if (is_proof_of_stake) {
         assert(block.vtx.size() > 1);
         assert(block.vtx[1]);

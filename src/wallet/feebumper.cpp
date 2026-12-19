@@ -332,22 +332,7 @@ Result CreateRateBumpTransaction(CWallet& wallet, const Txid& txid, const CCoinC
 
 bool SignTransaction(CWallet& wallet, CMutableTransaction& mtx) {
     LOCK(wallet.cs_wallet);
-
-    if (wallet.IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER)) {
-        // Make a blank psbt
-        PartiallySignedTransaction psbtx(mtx);
-
-        // First fill transaction with our data without signing,
-        // so external signers are not asked to sign more than once.
-        bool complete;
-        wallet.FillPSBT(psbtx, {.sign = false, .bip32_derivs = true}, complete);
-        auto err{wallet.FillPSBT(psbtx, {.sign = true, .bip32_derivs = false}, complete)};
-        if (err) return false;
-        complete = FinalizeAndExtractPSBT(psbtx, mtx);
-        return complete;
-    } else {
-        return wallet.SignTransaction(mtx);
-    }
+    return wallet.SignTransaction(mtx);
 }
 
 Result CommitTransaction(CWallet& wallet, const Txid& txid, CMutableTransaction&& mtx, std::vector<bilingual_str>& errors, Txid& bumped_txid)

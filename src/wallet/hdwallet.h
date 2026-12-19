@@ -37,7 +37,7 @@ struct CBlockTemplate;
 
 class TxValidationState;
 
-class CHDWallet : public CWallet
+class CHDWallet : public wallet::CWallet
 {
 public:
     CHDWallet(interfaces::Chain* chain, const std::string& name, std::unique_ptr<wallet::WalletDatabase> database, bool warn_no_active_acc=true) : CWallet(chain, name, std::move(database))
