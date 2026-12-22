@@ -8,13 +8,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SCHILLINGCOIN_CHAIN_H
-#define SCHILLINGCOIN_CHAIN_H
+#ifndef BITCOIN_CHAIN_H
+#define BITCOIN_CHAIN_H
 
-#include "arith_uint256.h"
 #include "chainparams.h"
-#include "flatfile.h"
-#include "kernel/cs_main.h"
 #include "optional.h"
 #include "pow.h"
 #include "primitives/block.h"
@@ -23,7 +20,6 @@
 #include "uint256.h"
 #include "util.h"
 #include "util/system.h"
-#include "util/time.h"
 #include "stubs/legacy_zerocoin_consensus.h"
 
 #include <vector>
@@ -39,16 +35,18 @@ public:
     uint64_t nTimeFirst;       //!< earliest time of block in file
     uint64_t nTimeLast;        //!< latest time of block in file
 
-    SERIALIZE_METHODS(CBlockFileInfo, obj)
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
     {
-        READWRITE(
-            VARINT(obj.nBlocks),
-            VARINT(obj.nSize),
-            VARINT(obj.nUndoSize),
-            VARINT(obj.nHeightFirst),
-            VARINT(obj.nHeightLast),
-            VARINT(obj.nTimeFirst),
-            VARINT(obj.nTimeLast));
+        READWRITE(VARINT(nBlocks));
+        READWRITE(VARINT(nSize));
+        READWRITE(VARINT(nUndoSize));
+        READWRITE(VARINT(nHeightFirst));
+        READWRITE(VARINT(nHeightLast));
+        READWRITE(VARINT(nTimeFirst));
+        READWRITE(VARINT(nTimeLast));
     }
 
     void SetNull()
@@ -84,12 +82,54 @@ public:
     }
 };
 
-enum BlockStatus : uint32_t {
+struct CDiskBlockPos {
+    int nFile;
+    unsigned int nPos;
+
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
+    {
+        READWRITE(VARINT(nFile));
+        READWRITE(VARINT(nPos));
+    }
+
+    CDiskBlockPos()
+    {
+        SetNull();
+    }
+
+    CDiskBlockPos(int nFileIn, unsigned int nPosIn)
+    {
+        nFile = nFileIn;
+        nPos = nPosIn;
+    }
+
+    friend bool operator==(const CDiskBlockPos& a, const CDiskBlockPos& b)
+    {
+        return (a.nFile == b.nFile && a.nPos == b.nPos);
+    }
+
+    friend bool operator!=(const CDiskBlockPos& a, const CDiskBlockPos& b)
+    {
+        return !(a == b);
+    }
+
+    void SetNull()
+    {
+        nFile = -1;
+        nPos = 0;
+    }
+    bool IsNull() const { return (nFile == -1); }
+};
+
+enum BlockStatus {
     //! Unused.
     BLOCK_VALID_UNKNOWN = 0,
 
-    //! Reserved (was BLOCK_VALID_HEADER).
-    BLOCK_VALID_RESERVED = 1,
+    //! Parsed, version ok, hash satisfies claimed PoW, 1 <= vtx count <= max, timestamp not in future
+    BLOCK_VALID_HEADER = 1,
 
     //! All parent headers found, difficulty matches, timestamp >= median previous, checkpoint. Implies all parents
     //! are also at least TREE.
@@ -103,35 +143,24 @@ enum BlockStatus : uint32_t {
     BLOCK_VALID_TRANSACTIONS = 3,
 
     //! Outputs do not overspend inputs, no double spends, coinbase output ok, immature coinbase spends, BIP30.
-    //! Implies all parents are either at least VALID_CHAIN, or are ASSUMED_VALID.
+    //! Implies all parents are also at least CHAIN.
     BLOCK_VALID_CHAIN = 4,
 
-    //! Scripts & signatures ok. Implies all parents are either at least VALID_SCRIPTS, or are ASSUMED_VALID.
+    //! Scripts & signatures ok. Implies all parents are also at least SCRIPTS.
     BLOCK_VALID_SCRIPTS = 5,
 
     //! All validity bits.
-    BLOCK_VALID_MASK = BLOCK_VALID_RESERVED | BLOCK_VALID_TREE | BLOCK_VALID_TRANSACTIONS |
-                       BLOCK_VALID_CHAIN | BLOCK_VALID_SCRIPTS,
+    BLOCK_VALID_MASK = BLOCK_VALID_HEADER | BLOCK_VALID_TREE | BLOCK_VALID_TRANSACTIONS |
+                       BLOCK_VALID_CHAIN |
+                       BLOCK_VALID_SCRIPTS,
 
-    BLOCK_HAVE_DATA = 8,  //!< full block available in blk*.dat
-    BLOCK_HAVE_UNDO = 16, //!< undo data available in rev*.dat
+    BLOCK_HAVE_DATA = 8,  //! full block available in blk*.dat
+    BLOCK_HAVE_UNDO = 16, //! undo data available in rev*.dat
     BLOCK_HAVE_MASK = BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO,
 
-    BLOCK_FAILED_VALID = 32, //!< stage after last reached validness failed
-    BLOCK_FAILED_CHILD = 64, //!< descends from failed block
+    BLOCK_FAILED_VALID = 32, //! stage after last reached validness failed
+    BLOCK_FAILED_CHILD = 64, //! descends from failed block
     BLOCK_FAILED_MASK = BLOCK_FAILED_VALID | BLOCK_FAILED_CHILD,
-
-    BLOCK_CONFLICT_CHAINLOCK = 128, //!< conflicts with ChainLocks
-
-    /**
-     * If ASSUMED_VALID is set, this block has not yet been completely
-     * validated and has validity status below BLOCK_VALID_SCRIPTS.
-     *
-     * Descendants may nevertheless have BLOCK_VALID_SCRIPTS because they
-     * were validated using an AssumeUTXO snapshot. Background validation
-     * removes this flag as each block becomes fully validated.
-     */
-    BLOCK_ASSUMED_VALID = 256,
 };
 
 // BlockIndex flags
@@ -171,7 +200,7 @@ public:
     unsigned int nUndoPos{0};
 
     //! (memory only) Total amount of work (expected number of hashes) in the chain up to and including this block
-    arith_uint256 nChainWork{};
+    uint256 nChainWork{};
 
     //! Number of transactions in this block.
     //! Note: in a potential headers-first mode, this number cannot be relied upon
@@ -203,76 +232,20 @@ public:
     //! (memory only) Sequential id assigned to distinguish order in which blocks are received.
     uint32_t nSequenceId{0};
 
-    //! zerocoin specific fields retained for historical block-index compatibility
+    //! zerocoin specific fields
     std::map<libzerocoin::CoinDenomination, int64_t> mapZerocoinSupply;
 
-    explicit CBlockIndex(const CBlockHeader& block)
-        : nVersion{block.nVersion},
-          hashMerkleRoot{block.hashMerkleRoot},
-          nTime{block.nTime},
-          nBits{block.nBits},
-          nNonce{block.nNonce},
-          nAccumulatorCheckpoint{block.nVersion == 4 ? block.nAccumulatorCheckpoint : uint256{}}
-    {
-    }
-
-    CBlockIndex() = default;
+    CBlockIndex() { ClearMapZcSupply(); }
+    CBlockIndex(const CBlock& block);
     void ClearMapZcSupply();
 
     std::string ToString() const;
 
-    FlatFilePos GetBlockPos() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
-    {
-        AssertLockHeld(::cs_main);
-        FlatFilePos ret;
-        if (nStatus & BLOCK_HAVE_DATA) {
-            ret.nFile = nFile;
-            ret.nPos = nDataPos;
-        }
-        return ret;
-    }
-
-    FlatFilePos GetUndoPos() const EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
-    {
-        AssertLockHeld(::cs_main);
-        FlatFilePos ret;
-        if (nStatus & BLOCK_HAVE_UNDO) {
-            ret.nFile = nFile;
-            ret.nPos = nUndoPos;
-        }
-        return ret;
-    }
-
+    CDiskBlockPos GetBlockPos() const;
+    CDiskBlockPos GetUndoPos() const;
     CBlockHeader GetBlockHeader() const;
-
-    uint256 GetBlockHash() const
-    {
-        assert(phashBlock != nullptr);
-        return *phashBlock;
-    }
-
-    /**
-     * Check whether this block's and all previous blocks' transactions were
-     * downloaded and linked at some point.
-     *
-     * This does not imply that the transactions remain stored on disk or that
-     * the block has reached full script validity.
-     */
-    bool HaveTxsDownloaded() const
-    {
-        return nChainTx != 0;
-    }
-
-    NodeSeconds Time() const
-    {
-        return NodeSeconds{std::chrono::seconds{nTime}};
-    }
-
-    int64_t GetBlockTime() const
-    {
-        return static_cast<int64_t>(nTime);
-    }
-
+    uint256 GetBlockHash() const { return *phashBlock; }
+    int64_t GetBlockTime() const { return (int64_t)nTime; }
     int64_t GetMedianTimePast() const;
 
     int64_t MaxFutureBlockTime() const;
@@ -288,20 +261,12 @@ public:
     bool GeneratedStakeModifier() const { return (nFlags & BLOCK_STAKE_MODIFIER); }
     void SetStakeModifier(const uint64_t nStakeModifier, bool fGeneratedStakeModifier);
     void SetStakeModifier(const uint256& nStakeModifier);
-    void SetNewStakeModifier(const uint256& prevoutId);
+    void SetNewStakeModifier(const uint256& prevoutId);     // generates and sets new v2 modifier
     uint64_t GetStakeModifierV1() const;
     uint256 GetStakeModifierV2() const;
 
     //! Check whether this block index entry is valid up to the passed validity level.
     bool IsValid(enum BlockStatus nUpTo = BLOCK_VALID_TRANSACTIONS) const;
-
-    //! @returns true if the block is assumed-valid; this means it is queued to be
-    //! validated by a background chainstate.
-    bool IsAssumedValid() const
-    {
-        return nStatus & BLOCK_ASSUMED_VALID;
-    }
-
     //! Raise the validity level of this block index entry.
     //! Returns true if the validity was changed.
     bool RaiseValidity(enum BlockStatus nUpTo);
@@ -316,22 +281,6 @@ public:
     int64_t GetZcMints(libzerocoin::CoinDenomination denom) const;
     int64_t GetZcMintsAmount(libzerocoin::CoinDenomination denom) const;
 };
-
-/** Compute the amount of work represented by a block index entry. */
-arith_uint256 GetBlockProof(const CBlockIndex& block);
-
-/**
- * Return the time required to redo the work difference between two block-index
- * entries, assuming the work rate represented by the supplied tip.
- */
-int64_t GetBlockProofEquivalentTime(
-    const CBlockIndex& to,
-    const CBlockIndex& from,
-    const CBlockIndex& tip,
-    const Consensus::Params& params);
-
-/** Find the last common ancestor of two non-null block-index entries. */
-const CBlockIndex* LastCommonAncestor(const CBlockIndex* pa, const CBlockIndex* pb);
 
 /** Used to marshal pointers into hashes for db storage. */
 
@@ -353,94 +302,78 @@ public:
         hashPrev = (pprev ? pprev->GetBlockHash() : UINT256_ZERO);
     }
 
-    SERIALIZE_METHODS(CDiskBlockIndex, obj)
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nSerVersion)
     {
-        int nSerVersion = s.GetVersion();
+        if (!(nType & SER_GETHASH))
+            READWRITE(VARINT(nSerVersion));
 
-        if (!(s.GetType() & SER_GETHASH))
-            READWRITE(VARINT_MODE(nSerVersion, VarIntMode::NONNEGATIVE_SIGNED));
-
-        READWRITE(VARINT_MODE(obj.nHeight, VarIntMode::NONNEGATIVE_SIGNED));
-        READWRITE(VARINT(obj.nStatus));
-        READWRITE(VARINT(obj.nTx));
-
-        if (obj.nStatus & (BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO))
-            READWRITE(VARINT_MODE(obj.nFile, VarIntMode::NONNEGATIVE_SIGNED));
-
-        if (obj.nStatus & BLOCK_HAVE_DATA)
-            READWRITE(VARINT(obj.nDataPos));
-
-        if (obj.nStatus & BLOCK_HAVE_UNDO)
-            READWRITE(VARINT(obj.nUndoPos));
+        READWRITE(VARINT(nHeight));
+        READWRITE(VARINT(nStatus));
+        READWRITE(VARINT(nTx));
+        if (nStatus & (BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO))
+            READWRITE(VARINT(nFile));
+        if (nStatus & BLOCK_HAVE_DATA)
+            READWRITE(VARINT(nDataPos));
+        if (nStatus & BLOCK_HAVE_UNDO)
+            READWRITE(VARINT(nUndoPos));
 
         if (nSerVersion >= DBI_OLD_SER_VERSION) {
             // Serialization with CLIENT_VERSION > 4009900
-            READWRITE(obj.nMoneySupply);
-            READWRITE(obj.nFlags);
-            READWRITE(obj.nVersion);
-            READWRITE(obj.vStakeModifier);
-            READWRITE(obj.hashPrev);
-            READWRITE(obj.hashMerkleRoot);
-            READWRITE(obj.nTime);
-            READWRITE(obj.nBits);
-            READWRITE(obj.nNonce);
-
-            if (obj.nVersion > 3) {
-                READWRITE(obj.mapZerocoinSupply);
-
-                if (obj.nVersion == 4)
-                    READWRITE(obj.nAccumulatorCheckpoint);
+            READWRITE(nMoneySupply);
+            READWRITE(nFlags);
+            READWRITE(this->nVersion);
+            READWRITE(vStakeModifier);
+            READWRITE(hashPrev);
+            READWRITE(hashMerkleRoot);
+            READWRITE(nTime);
+            READWRITE(nBits);
+            READWRITE(nNonce);
+            if (this->nVersion > 3) {
+                READWRITE(mapZerocoinSupply);
+                if (this->nVersion == 4) READWRITE(nAccumulatorCheckpoint);
             }
+
         } else {
             // Serialization with CLIENT_VERSION <= 4009900
             int64_t nMint = 0;
             uint256 hashNext;
-
             READWRITE(nMint);
-            READWRITE(obj.nMoneySupply);
-            READWRITE(obj.nFlags);
-
-            if (!Params().GetConsensus().IsStakeModifierV2(obj.nHeight)) {
+            READWRITE(nMoneySupply);
+            READWRITE(nFlags);
+            if (!Params().GetConsensus().IsStakeModifierV2(nHeight)) {
                 uint64_t nStakeModifier = 0;
                 READWRITE(nStakeModifier);
-
-                SER_READ(obj,
-                    obj.SetStakeModifier(
-                        nStakeModifier,
-                        obj.GeneratedStakeModifier()));
+                this->SetStakeModifier(nStakeModifier, this->GeneratedStakeModifier());
             } else {
                 uint256 nStakeModifierV2;
                 READWRITE(nStakeModifierV2);
-
-                SER_READ(obj,
-                    obj.SetStakeModifier(nStakeModifierV2));
+                this->SetStakeModifier(nStakeModifierV2);
             }
-
-            if (obj.IsProofOfStake()) {
+            if (IsProofOfStake()) {
                 COutPoint prevoutStake;
                 unsigned int nStakeTime = 0;
-
                 READWRITE(prevoutStake);
                 READWRITE(nStakeTime);
             }
-
-            READWRITE(obj.nVersion);
-            READWRITE(obj.hashPrev);
+            READWRITE(this->nVersion);
+            READWRITE(hashPrev);
             READWRITE(hashNext);
-            READWRITE(obj.hashMerkleRoot);
-            READWRITE(obj.nTime);
-            READWRITE(obj.nBits);
-            READWRITE(obj.nNonce);
-
-            if (obj.nVersion > 3) {
+            READWRITE(hashMerkleRoot);
+            READWRITE(nTime);
+            READWRITE(nBits);
+            READWRITE(nNonce);
+            if(this->nVersion > 3) {
                 std::vector<libzerocoin::CoinDenomination> vMintDenominationsInBlock;
-
-                READWRITE(obj.nAccumulatorCheckpoint);
-                READWRITE(obj.mapZerocoinSupply);
+                READWRITE(nAccumulatorCheckpoint);
+                READWRITE(mapZerocoinSupply);
                 READWRITE(vMintDenominationsInBlock);
             }
         }
     }
+
 
     uint256 GetBlockHash() const
     {
@@ -455,6 +388,7 @@ public:
             block.nAccumulatorCheckpoint = nAccumulatorCheckpoint;
         return block.GetHash();
     }
+
 
     std::string ToString() const
     {
@@ -532,23 +466,16 @@ public:
     }
 
     /** Set/initialize a chain with a given tip. */
-    void SetTip(CBlockIndex& block);
+    void SetTip(CBlockIndex* pindex);
 
-    /** Return a block locator beginning at this chain's current tip. */
-    CBlockLocator GetLocator() const;
+    /** Return a CBlockLocator that refers to a block in this chain (by default the tip). */
+    CBlockLocator GetLocator(const CBlockIndex* pindex = NULL) const;
 
     /** Find the last common block between this chain and a block index entry. */
-
     const CBlockIndex* FindFork(const CBlockIndex* pindex) const;
 
     /** Check if new message signatures are active **/
     bool NewSigsActive() { return Params().GetConsensus().IsMessSigV2(Height()); }
 };
 
-/** Construct the block-hash entries for a block locator. */
-std::vector<uint256> LocatorEntries(const CBlockIndex* index);
-
-/** Return a block locator beginning at the supplied block index entry. */
-CBlockLocator GetLocator(const CBlockIndex* index);
-
-#endif // SCHILLINGCOIN_CHAIN_H
+#endif // BITCOIN_CHAIN_H

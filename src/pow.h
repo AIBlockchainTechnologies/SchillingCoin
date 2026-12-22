@@ -6,10 +6,8 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SCHILLINGCOIN_POW_H
-#define SCHILLINGCOIN_POW_H
-
-#include <consensus/params.h>
+#ifndef BITCOIN_POW_H
+#define BITCOIN_POW_H
 
 #include <stdint.h>
 
@@ -26,10 +24,10 @@ enum DiffMode {
     DIFF_DGW = 3,     // Retarget using Dark Gravity Wave v3
 };
 
-unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHeader* pblock,
-                                 const Consensus::Params& params);
+unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHeader* pblock);
 
 /** Check whether a block hash satisfies the proof-of-work requirement specified by nBits */
-bool CheckProofOfWork(uint256 hash, unsigned int nBits, const Consensus::Params& params);
+bool CheckProofOfWork(uint256 hash, unsigned int nBits);
+uint256 GetBlockProof(const CBlockIndex& block);
 
-#endif // SCHILLINGCOIN_POW_H
+#endif // BITCOIN_POW_H

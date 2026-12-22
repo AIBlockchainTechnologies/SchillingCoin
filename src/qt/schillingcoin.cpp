@@ -9,36 +9,40 @@
 #include "config/schillingcoin-config.h"
 #endif
 
+#include "qt/schillingcoin/schillingcoingui.h"
+
 #include "clientmodel.h"
 #include "guiconstants.h"
-#include "guiinterface.h"
 #include "guiutil.h"
-#include "init.h"
-#include "interfaces/init.h"
-#include "interfaces/node.h"
 #include "intro.h"
 #include "net.h"
 #include "networkstyle.h"
 #include "optionsmodel.h"
-#include "platformstyle.h"
-#include "qt/schillingcoin/schillingcoingui.h"
 #include "qt/schillingcoin/splash.h"
 #include "qt/schillingcoin/welcomecontentwidget.h"
-#include "qt/startoptionsmain.h"
-#include "rpc/server.h"
-#include "util.h"
-#include "util/fs.h"
 #include "util/system.h"
 #include "utilitydialog.h"
-#include "validation.h"
 #include "winshutdownmonitor.h"
 
 #ifdef ENABLE_WALLET
 #include "paymentserver.h"
-#include "wallet/wallet.h"
-#include "wallet/walletutil.h"
-#include "walletcontroller.h"
 #include "walletmodel.h"
+#include "wallet/walletutil.h"
+#endif
+#include "masternodeconfig.h"
+#include "forgeman.h"
+
+#include "qt/startoptionsmain.h"
+
+#include "init.h"
+#include "main.h"
+#include "fs.h"
+#include "rpc/server.h"
+#include "guiinterface.h"
+#include "util.h"
+
+#ifdef ENABLE_WALLET
+#include "wallet/wallet.h"
 #endif
 
 #include <stdint.h>
@@ -56,12 +60,10 @@
 #include <QThread>
 #include <QTimer>
 #include <QTranslator>
-
 #include <vector>
 
 #if defined(QT_STATICPLUGIN)
 #include <QtPlugin>
-
 #if defined(QT_QPA_PLATFORM_XCB)
 Q_IMPORT_PLUGIN(QXcbIntegrationPlugin);
 #elif defined(QT_QPA_PLATFORM_WINDOWS)
@@ -69,7 +71,6 @@ Q_IMPORT_PLUGIN(QWindowsIntegrationPlugin);
 #elif defined(QT_QPA_PLATFORM_COCOA)
 Q_IMPORT_PLUGIN(QCocoaIntegrationPlugin);
 #endif
-
 Q_IMPORT_PLUGIN(QSvgPlugin);
 Q_IMPORT_PLUGIN(QSvgIconPlugin);
 #endif
@@ -135,11 +136,11 @@ static void initTranslations(QTranslator& qtTranslatorBase, QTranslator& qtTrans
     if (qtTranslator.load("qt_" + lang_territory, QLibraryInfo::location(QLibraryInfo::TranslationsPath)))
         QApplication::installTranslator(&qtTranslator);
 
-    // Load e.g. schillingcoin_de.qm (shortcut "de" needs to be defined in schillingcoin.qrc)
+    // Load e.g. bitcoin_de.qm (shortcut "de" needs to be defined in schillingcoin.qrc)
     if (translatorBase.load(lang, ":/translations/"))
         QApplication::installTranslator(&translatorBase);
 
-    // Load e.g. schillingcoin_de_DE.qm (shortcut "de_DE" needs to be defined in schillingcoin.qrc)
+    // Load e.g. bitcoin_de_DE.qm (shortcut "de_DE" needs to be defined in schillingcoin.qrc)
     if (translator.load(lang_territory, ":/translations/"))
         QApplication::installTranslator(&translator);
 }
@@ -198,13 +199,8 @@ public:
 #endif
     /// parameter interaction/setup based on rules
     void parameterSetup();
-    /// Create node interface
-    void createNode(interfaces::Init& init);
-    interfaces::Node& node() const { return *m_node; }
     /// Create options model
     void createOptionsModel();
-    /// Create platform-specific GUI style
-    void setupPlatformStyle();
     /// Create main window
     bool createWindow(const NetworkStyle* networkStyle);
     /// Create splash screen
@@ -242,16 +238,14 @@ Q_SIGNALS:
     void splashFinished(QWidget* window);
 
 private:
-    std::unique_ptr<interfaces::Node> m_node;
     QThread* coreThread;
     OptionsModel* optionsModel;
     ClientModel* clientModel;
     SchillingCoinGUI* window;
     QTimer* pollShutdownTimer;
-    const PlatformStyle* platformStyle;
 #ifdef ENABLE_WALLET
     PaymentServer* paymentServer;
-    WalletController* m_wallet_controller;
+    WalletModel* walletModel;
 #endif
     std::vector<std::string> wordlist;
     int returnValue;
@@ -330,27 +324,13 @@ BitcoinApplication::BitcoinApplication(int& argc, char** argv) : QApplication(ar
                                                                  clientModel(0),
                                                                  window(0),
                                                                  pollShutdownTimer(0),
-                                                                 platformStyle(nullptr),
 #ifdef ENABLE_WALLET
                                                                  paymentServer(0),
-                                                                 m_wallet_controller(nullptr),
+                                                                 walletModel(0),
 #endif
                                                                  returnValue(0)
 {
     setQuitOnLastWindowClosed(false);
-}
-
-void BitcoinApplication::setupPlatformStyle()
-{
-    // UI per-platform customization
-    // This must be done inside the BitcoinApplication constructor, or after it, because
-    // PlatformStyle::instantiate requires a QApplication
-    std::string platformName;
-    platformName = gArgs.GetArg("-uiplatform", "other");
-    platformStyle = PlatformStyle::instantiate(QString::fromStdString(platformName));
-    if (!platformStyle) // Fall back to "other" if specified name not found
-        platformStyle = PlatformStyle::instantiate("other");
-    assert(platformStyle);
 }
 
 BitcoinApplication::~BitcoinApplication()
@@ -364,8 +344,6 @@ BitcoinApplication::~BitcoinApplication()
 
     delete window;
     window = 0;
-    delete platformStyle;
-    platformStyle = nullptr;
 #ifdef ENABLE_WALLET
     delete paymentServer;
     paymentServer = 0;
@@ -386,13 +364,6 @@ void BitcoinApplication::createPaymentServer()
     paymentServer = new PaymentServer(this);
 }
 #endif
-
-void BitcoinApplication::createNode(interfaces::Init& init)
-{
-    assert(!m_node);
-    m_node = init.makeNode();
-    assert(m_node);
-}
 
 void BitcoinApplication::createOptionsModel()
 {
@@ -513,8 +484,9 @@ void BitcoinApplication::requestShutdown()
     pollShutdownTimer->stop();
 
 #ifdef ENABLE_WALLET
-    delete m_wallet_controller;
-    m_wallet_controller = nullptr;
+    window->removeAllWallets();
+    delete walletModel;
+    walletModel = 0;
 #endif
     delete clientModel;
     clientModel = 0;
@@ -536,12 +508,17 @@ void BitcoinApplication::initializeResult(int retval)
         paymentServer->setOptionsModel(optionsModel);
 #endif
 
-        clientModel = new ClientModel(node(), optionsModel);
+        clientModel = new ClientModel(optionsModel);
         window->setClientModel(clientModel);
 
 #ifdef ENABLE_WALLET
-        m_wallet_controller = new WalletController(*clientModel, platformStyle, window);
-        window->setWalletController(m_wallet_controller, gArgs.GetBoolArg("-min", false));
+        if (pwalletMain) {
+            walletModel = new WalletModel(pwalletMain, optionsModel);
+
+            window->addWallet(SchillingCoinGUI::DEFAULT_WALLET, walletModel);
+            window->setCurrentWallet(SchillingCoinGUI::DEFAULT_WALLET);
+
+        }
 #endif
 
         // If -min option passed, start window minimized.
@@ -588,7 +565,7 @@ WId BitcoinApplication::getMainWinId() const
     return window->winId();
 }
 
-#ifndef SCHILLINGCOIN_QT_TEST
+#ifndef BITCOIN_QT_TEST
 int main(int argc, char* argv[])
 {
     SetupEnvironment();
@@ -612,10 +589,6 @@ int main(int argc, char* argv[])
     QApplication::setAttribute(Qt::AA_DontShowIconsInMenus);
 #endif
     BitcoinApplication app(argc, argv);
-    std::unique_ptr<interfaces::Init> init = interfaces::MakeGuiInit(argc, argv);
-    assert(init);
-
-    app.setupPlatformStyle();
 
     // Register meta types used for QMetaObject::invokeMethod
     qRegisterMetaType<bool*>();
@@ -689,11 +662,17 @@ int main(int argc, char* argv[])
     app.updateTranslation();
 
 #ifdef ENABLE_WALLET
-    /// 7a. parse masternode.conf
+    /// 7a. parse masternode.conf and forge.conf
     std::string strErr;
     if (!masternodeConfig.read(strErr)) {
         QMessageBox::critical(0, QObject::tr("Schilling Coin"),
             QObject::tr("Error reading masternode configuration file: %1").arg(strErr.c_str()));
+        return 0;
+    }
+
+    if (!forgeMain.readForgeConfig(strErr)) {    
+        QMessageBox::critical(0, QObject::tr("Schilling Coin"),
+            QObject::tr("Error reading Forge configuration file: %1").arg(strErr.c_str()));
         return 0;
     }
 
@@ -722,7 +701,6 @@ int main(int argc, char* argv[])
     qInstallMessageHandler(DebugMessageHandler);
     // Allow parameter interaction before we create the options model
     app.parameterSetup();
-    app.createNode(*init);
     // Load GUI settings from QSettings
     app.createOptionsModel();
 

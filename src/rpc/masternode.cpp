@@ -4,18 +4,19 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include "arith_uint256.h"
+#include "activemasternode.h"
 #include "db.h"
 #include "init.h"
 #include "key_io.h"
+#include "main.h"
 #include "masternode-payments.h"
+#include "masternodeconfig.h"
+#include "masternodeman.h"
+#include "masternode-sync.h"
 #include "netbase.h"
-#include "net_processing.h"
-#include "node/blockstorage.h"
 #include "rpc/server.h"
 #include "script/standard.h"
 #include "utilmoneystr.h"
-#include "validation.h"
 #include "wallet/wallet.h"
 
 #include <univalue.h>
@@ -81,15 +82,13 @@ UniValue listmasternodes(const JSONRPCRequest& request)
 
     UniValue ret(UniValue::VARR);
     int nHeight;
-    const CBlockIndex* pindex;
     {
         LOCK(cs_main);
-        pindex = chainActive.Tip();
+        CBlockIndex* pindex = chainActive.Tip();
         if (!pindex) return ret;
         nHeight = pindex->nHeight;
     }
 
-    const int nMnCount = mnodeman.CountEnabled();
     std::vector<std::pair<int, CMasternode> > vMasternodeRanks = mnodeman.GetMasternodeRanks(nHeight);
 
     for (PAIRTYPE(int, CMasternode) & s : vMasternodeRanks) {
@@ -126,7 +125,7 @@ UniValue listmasternodes(const JSONRPCRequest& request)
             obj.push_back(Pair("version", mn->protocolVersion));
             obj.push_back(Pair("lastseen", (int64_t)mn->lastPing.sigTime));
             obj.push_back(Pair("activetime", (int64_t)(mn->lastPing.sigTime - mn->sigTime)));
-            obj.push_back(Pair("lastpaid", mnodeman.GetLastPaid(*mn, nMnCount, pindex)));
+            obj.push_back(Pair("lastpaid", (int64_t)mn->GetLastPaid()));
             ret.push_back(obj);
         }
     }
@@ -151,17 +150,13 @@ UniValue masternodeconnect(const JSONRPCRequest& request)
 
     CService addr = CService(strAddress);
 
-    if (g_connman &&
-        g_connman->OpenNetworkConnection(
-            CAddress(addr),
-            true,
-            nullptr,
-            nullptr,
-            false)) {
+    CNode* pnode = ConnectNode((CAddress)addr, NULL, false, true);
+    if (pnode) {
+        pnode->Release();
         return NullUniValue;
+    } else {
+        throw std::runtime_error("error connecting\n");
     }
-
-    throw std::runtime_error("error connecting\n");
 }
 
 UniValue getmasternodecount(const JSONRPCRequest& request)
@@ -733,22 +728,15 @@ UniValue getmasternodescores(const JSONRPCRequest& request)
 
     std::vector<CMasternode> vMasternodes = mnodeman.GetFullMasternodeVector();
     for (int nHeight = chainActive.Tip()->nHeight - nLast; nHeight < chainActive.Tip()->nHeight + 20; nHeight++) {
-        uint256 hash;
-        if (!GetBlockHash(hash, nHeight - 100)) {
-            continue;
-        }
-
-        arith_uint256 nHigh = ARITH_UINT256_ZERO;
+        uint256 nHigh;
         CMasternode* pBestMasternode = NULL;
-
         for (CMasternode& mn : vMasternodes) {
-            const arith_uint256 n = mn.CalculateScore(hash);
+            uint256 n = mn.CalculateScore(1, nHeight - 100);
             if (n > nHigh) {
                 nHigh = n;
                 pBestMasternode = &mn;
             }
         }
-
         if (pBestMasternode)
             obj.push_back(Pair(strprintf("%d", nHeight), pBestMasternode->vin.prevout.hash.ToString().c_str()));
     }
@@ -818,7 +806,7 @@ UniValue createmasternodebroadcast(const JSONRPCRequest& request)
     if (strCommand == "alias")
     {
         // wait for reindex and/or import to finish
-        if (node::fImporting || node::fReindex)
+        if (fImporting || fReindex)
             throw JSONRPCError(RPC_INTERNAL_ERROR, "Wait for reindex and/or import to finish");
 
         std::string alias = request.params[1].get_str();
@@ -851,7 +839,7 @@ UniValue createmasternodebroadcast(const JSONRPCRequest& request)
     if (strCommand == "all")
     {
         // wait for reindex and/or import to finish
-        if (node::fImporting || node::fReindex)
+        if (fImporting || fReindex)
             throw JSONRPCError(RPC_INTERNAL_ERROR, "Wait for reindex and/or import to finish");
 
         std::vector<CMasternodeConfig::CMasternodeEntry> mnEntries;

@@ -13,7 +13,6 @@
 #include "optionsmodel.h"
 #include "networkstyle.h"
 #include "notificator.h"
-#include "walletcontroller.h"
 #include "guiinterface.h"
 #include "qt/schillingcoin/qtutils.h"
 #include "qt/schillingcoin/defaultdialog.h"
@@ -581,29 +580,8 @@ void SchillingCoinGUI::openFAQ(int section){
     dialog->deleteLater();
 }
 
+
 #ifdef ENABLE_WALLET
-void SchillingCoinGUI::setWalletController(WalletController* walletController, bool showLoadingMinimized)
-{
-    assert(!m_wallet_controller);
-    assert(walletController);
-
-    m_wallet_controller = walletController;
-
-    connect(walletController, &WalletController::walletAdded, this, [this](WalletModel* walletModel) {
-        addWallet(DEFAULT_WALLET, walletModel);
-        setCurrentWallet(DEFAULT_WALLET);
-    });
-    connect(walletController, &WalletController::walletRemoved, this, [this](WalletModel*) {
-        removeAllWallets();
-    });
-    connect(walletController, &WalletController::destroyed, this, [this] {
-        m_wallet_controller = nullptr;
-    });
-
-    auto activity = new LoadWalletsActivity(m_wallet_controller, this);
-    activity->load(showLoadingMinimized);
-}
-
 bool SchillingCoinGUI::addWallet(const QString& name, WalletModel* walletModel)
 {
     // Single wallet supported for now..
@@ -667,6 +645,7 @@ void SchillingCoinGUI::incomingTransaction(const QString& date, int unit, const 
 
 #endif // ENABLE_WALLET
 
+
 static bool ThreadSafeMessageBox(SchillingCoinGUI* gui, const std::string& message, const std::string& caption, unsigned int style)
 {
     bool modal = (style & CClientUIInterface::MODAL);
@@ -684,6 +663,7 @@ static bool ThreadSafeMessageBox(SchillingCoinGUI* gui, const std::string& messa
               Q_ARG(bool*, &ret));
     return ret;
 }
+
 
 void SchillingCoinGUI::subscribeToCoreSignals()
 {

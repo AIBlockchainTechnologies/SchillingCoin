@@ -8,7 +8,8 @@
 #define MASTERNODE_PAYMENTS_H
 
 #include "key.h"
-#include "validation.h"
+#include "main.h"
+#include "masternode.h"
 
 extern RecursiveMutex cs_vecPayments;
 extern RecursiveMutex cs_mapMasternodeBlocks;
@@ -24,7 +25,7 @@ extern CMasternodePayments masternodePayments;
 #define MNPAYMENTS_SIGNATURES_TOTAL 10
 
 void ProcessMessageMasternodePayments(CNode* pfrom, std::string& strCommand, CDataStream& vRecv);
-bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, CAmount nFees);
+bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight);
 std::string GetRequiredPaymentsString(int nBlockHeight);
 bool IsBlockValueValid(const CBlock& block, CAmount nExpectedValue, CAmount nMinted);
 void FillBlockPayee(CMutableTransaction& txNew, CAmount nFees, const CBlockIndex* pindexPrev, bool fProofOfStake);
@@ -103,9 +104,13 @@ public:
         return *this;
     }
 
-    SERIALIZE_METHODS(CMasternodePayee, obj)
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
     {
-        READWRITE(obj.scriptPubKey, obj.nVotes);
+        READWRITE(scriptPubKey);
+        READWRITE(nVotes);
     }
 };
 
@@ -199,12 +204,16 @@ public:
         return false;
     }
 
-    bool IsTransactionValid(const CTransaction& txNew, CAmount nFees);
+    bool IsTransactionValid(const CTransaction& txNew);
     std::string GetRequiredPaymentsString();
 
-    SERIALIZE_METHODS(CMasternodeBlockPayees, obj)
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
     {
-        READWRITE(obj.nBlockHeight, obj.vecPayments);
+        READWRITE(nBlockHeight);
+        READWRITE(vecPayments);
     }
 };
 
@@ -285,25 +294,20 @@ public:
         payee = payeeIn;
     }
 
-    SERIALIZE_METHODS(CMasternodePaymentWinner, obj)
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
     {
-        READWRITE(
-            obj.vinMasternode,
-            obj.nBlockHeight,
-            obj.payee,
-            obj.vchSig);
-
-        SER_WRITE(obj,
-            ::Serialize(s, obj.nMessVersion);
-        );
-
-        SER_READ(obj,
-            try {
-                ::Unserialize(s, obj.nMessVersion);
-            } catch (...) {
-                obj.nMessVersion = MessageVersion::MESS_VER_STRMESS;
-            }
-        );
+        READWRITE(vinMasternode);
+        READWRITE(nBlockHeight);
+        READWRITE(payee);
+        READWRITE(vchSig);
+        try {
+            READWRITE(nMessVersion);
+        } catch (...) {
+            nMessVersion = MessageVersion::MESS_VER_STRMESS;
+        }
     }
 
     std::string ToString()
@@ -400,7 +404,7 @@ public:
     int LastPayment(CMasternode& mn);
 
     bool GetBlockPayee(int nBlockHeight, CScript& payee);
-    bool IsTransactionValid(const CTransaction& txNew, int nBlockHeight, CAmount nFees);
+    bool IsTransactionValid(const CTransaction& txNew, int nBlockHeight);
     bool IsScheduled(CMasternode& mn, int nNotBlockHeight);
 
     bool CanVote(COutPoint outMasternode, int nBlockHeight)
@@ -426,11 +430,13 @@ public:
     int GetOldestBlock();
     int GetNewestBlock();
 
-    SERIALIZE_METHODS(CMasternodePayments, obj)
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
     {
-        READWRITE(
-            obj.mapMasternodePayeeVotes,
-            obj.mapMasternodeBlocks);
+        READWRITE(mapMasternodePayeeVotes);
+        READWRITE(mapMasternodeBlocks);
     }
 };
 

@@ -6,13 +6,12 @@
 #ifndef COLDSTAKINGMODEL_H
 #define COLDSTAKINGMODEL_H
 
-#include "addresstablemodel.h"
-#include "consensus/amount.h"
-#include "transactionrecord.h"
-#include "transactiontablemodel.h"
-#include "walletmodel.h"
-
 #include <QAbstractTableModel>
+#include "amount.h"
+#include "transactiontablemodel.h"
+#include "addresstablemodel.h"
+#include "transactionrecord.h"
+#include "walletmodel.h"
 
 class CSDelegation {
 public:

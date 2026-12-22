@@ -96,17 +96,13 @@ public:
     template<typename Stream>
     void Serialize(Stream& s) const
     {
-        s.write(
-            reinterpret_cast<const char*>(data),
-            sizeof(data));
+        s.write((char*)data, sizeof(data));
     }
 
     template<typename Stream>
     void Unserialize(Stream& s)
     {
-        s.read(
-            reinterpret_cast<char*>(data),
-            sizeof(data));
+        s.read((char*)data, sizeof(data));
     }
 };
 

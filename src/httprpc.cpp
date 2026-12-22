@@ -16,15 +16,9 @@
 #include "sync.h"
 #include "util.h"
 #include "util/system.h"
-
-#include <util/log.h>
-#include <util/strencodings.h>
-#include <util/string.h>
-#include <util/translation.h>
+#include "utilstrencodings.h"
 
 #include <boost/algorithm/string.hpp>
-
-using util::TrimStringView;
 
 /** Simple one-shot callback timer to be used by the RPC mechanism to e.g.
  * re-lock the wallet.
@@ -44,19 +38,23 @@ private:
     HTTPEvent ev;
 };
 
+/*
+ * Match the RPCTimerInterface virtual signatures exactly.
+ * The RPCTimerInterface in this tree declares NewTimer as:
+ *   virtual RPCTimerBase* NewTimer(const boost::function<void(void)>& func, int64_t millis) = 0;
+ * and Name() as a non-const virtual. Implement those exact signatures here.
+ */
 class HTTPRPCTimerInterface : public RPCTimerInterface
 {
 public:
-    explicit HTTPRPCTimerInterface(struct event_base* _base) : base(_base)
-    {
-    }
+    explicit HTTPRPCTimerInterface(struct event_base* base) : base(base) {}
 
     const char* Name() override
     {
         return "HTTP";
     }
 
-    RPCTimerBase* NewTimer(std::function<void()>& func, int64_t millis) override
+    RPCTimerBase* NewTimer(const boost::function<void(void)>& func, int64_t millis) override
     {
         return new HTTPRPCTimer(base, func, millis);
     }
@@ -68,7 +66,7 @@ private:
 /* Pre-base64-encoded authentication token */
 static std::string strRPCUserColonPass;
 /* Stored RPC timer interface (for unregistration) */
-static std::unique_ptr<HTTPRPCTimerInterface> httpRPCTimerInterface;
+static HTTPRPCTimerInterface* httpRPCTimerInterface = nullptr;
 
 static void JSONErrorReply(HTTPRequest* req, const UniValue& objError, const UniValue& id)
 {
@@ -93,19 +91,19 @@ static bool RPCAuthorized(const std::string& strAuth, std::string& strAuthUserna
         return false;
     if (strAuth.substr(0, 6) != "Basic ")
         return false;
-    std::string_view strUserPass64 = TrimStringView(std::string_view{strAuth}.substr(6));
-    auto userpass_data = DecodeBase64(strUserPass64);
-    std::string strUserPass;
-    if (!userpass_data) return false;
-    strUserPass.assign(userpass_data->begin(), userpass_data->end());
 
-    if (strUserPass.find(':') != std::string::npos)
-        strAuthUsernameOut = strUserPass.substr(0, strUserPass.find(':'));
+    std::string strUserPass64 = strAuth.substr(6);
+    boost::trim(strUserPass64);
+
+    std::string strUserPass = DecodeBase64(strUserPass64);
+
+    if (strUserPass.find(":") != std::string::npos)
+        strAuthUsernameOut = strUserPass.substr(0, strUserPass.find(":"));
 
     return TimingResistantEqual(strUserPass, strRPCUserColonPass);
 }
 
-static bool HTTPReq_JSONRPC(const CoreContext& context, HTTPRequest* req)
+static bool HTTPReq_JSONRPC(HTTPRequest* req, const std::string&)
 {
     // JSONRPC handles only POST
     if (req->GetRequestMethod() != HTTPRequest::POST) {
@@ -121,10 +119,9 @@ static bool HTTPReq_JSONRPC(const CoreContext& context, HTTPRequest* req)
     }
 
     JSONRPCRequest jreq;
-    jreq.context = context;
     if (!RPCAuthorized(authHeader.second, jreq.authUser)) {
-        LogWarning("ThreadRPCServer incorrect password attempt from %s",
-            req->GetPeer().ToStringAddrPort());
+        LogPrintf("ThreadRPCServer incorrect password attempt from %s\n",
+            req->GetPeer().ToString());
 
         /* Deter brute-forcing
            If this results in a DoS the user really
@@ -157,7 +154,7 @@ static bool HTTPReq_JSONRPC(const CoreContext& context, HTTPRequest* req)
 
         // Array of requests
         } else if (valRequest.isArray()) {
-            strReply = JSONRPCExecBatch(jreq, valRequest.get_array());
+            strReply = JSONRPCExecBatch(valRequest.get_array());
         } else {
             throw JSONRPCError(RPC_PARSE_ERROR, "Top-level object parse error");
         }
@@ -182,8 +179,11 @@ static bool InitRPCAuthentication()
 {
     if (gArgs.GetArg("-rpcpassword", "") == "")
     {
-        LogInfo("Using random cookie authentication.");
+        LogPrintf("No rpcpassword set - using random cookie authentication\n");
         if (!GenerateAuthCookie(&strRPCUserColonPass)) {
+            uiInterface.ThreadSafeMessageBox(
+                _("Error: A fatal internal error occurred, see debug.log for details"), // Same message as AbortNode
+                "", CClientUIInterface::MSG_ERROR);
             return false;
         }
     } else {
@@ -192,35 +192,33 @@ static bool InitRPCAuthentication()
     return true;
 }
 
-bool StartHTTPRPC(const CoreContext& context)
+bool StartHTTPRPC()
 {
-    LogDebug(BCLog::RPC, "Starting HTTP RPC server\n");
+    LogPrint(BCLog::RPC, "Starting HTTP RPC server\n");
     if (!InitRPCAuthentication())
         return false;
 
-    auto handle_rpc = [context](HTTPRequest* req, const std::string&) {
-        return HTTPReq_JSONRPC(context, req);
-    };
-    RegisterHTTPHandler("/", true, handle_rpc);
+    RegisterHTTPHandler("/", true, HTTPReq_JSONRPC);
 
     assert(EventBase());
     // Create and register the timer interface that matches RPCTimerInterface's virtual signatures
-    httpRPCTimerInterface = std::make_unique<HTTPRPCTimerInterface>(EventBase());
-    RPCSetTimerInterface(httpRPCTimerInterface.get());
+    httpRPCTimerInterface = new HTTPRPCTimerInterface(EventBase());
+    RPCSetTimerInterface(httpRPCTimerInterface);
     return true;
 }
 
 void InterruptHTTPRPC()
 {
-    LogDebug(BCLog::RPC, "Interrupting HTTP RPC server\n");
+    LogPrint(BCLog::RPC, "Interrupting HTTP RPC server\n");
 }
 
 void StopHTTPRPC()
 {
-    LogDebug(BCLog::RPC, "Stopping HTTP RPC server\n");
+    LogPrint(BCLog::RPC, "Stopping HTTP RPC server\n");
     UnregisterHTTPHandler("/", true);
     if (httpRPCTimerInterface) {
-        RPCUnsetTimerInterface(httpRPCTimerInterface.get());
-        httpRPCTimerInterface.reset();
+        RPCUnsetTimerInterface(httpRPCTimerInterface);
+        delete httpRPCTimerInterface;
+        httpRPCTimerInterface = nullptr;
     }
 }

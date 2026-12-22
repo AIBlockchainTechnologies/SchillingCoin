@@ -5,8 +5,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SCHILLINGCOIN_KEYSTORE_H
-#define SCHILLINGCOIN_KEYSTORE_H
+#ifndef BITCOIN_KEYSTORE_H
+#define BITCOIN_KEYSTORE_H
 
 #include "key.h"
 #include "pubkey.h"
@@ -99,4 +99,4 @@ typedef std::map<CKeyID, std::pair<CPubKey, std::vector<unsigned char> > > Crypt
 /** Checks if a CKey is in the given CKeyStore compressed or otherwise*/
 bool HaveKey(const CKeyStore& store, const CKey& key);
 
-#endif // SCHILLINGCOIN_KEYSTORE_H
+#endif // BITCOIN_KEYSTORE_H

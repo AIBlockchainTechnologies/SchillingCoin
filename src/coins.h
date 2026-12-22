@@ -5,16 +5,15 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SCHILLINGCOIN_COINS_H
-#define SCHILLINGCOIN_COINS_H
+#ifndef BITCOIN_COINS_H
+#define BITCOIN_COINS_H
 
 #include "compressor.h"
 #include "memusage.h"
-#include "consensus/consensus.h"
+#include "consensus/consensus.h"  // can be removed once policy/ established
 #include "script/standard.h"
 #include "serialize.h"
 #include "uint256.h"
-#include "util/hasher.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -27,7 +26,7 @@
  *
  * Serialized format:
  * - VARINT((coinbase ? 2 : 0) | (coinstake ? 1 : 0) | (height << 2))
- * - the non-spent CTxOut (via TxOutCompression)
+ * - the non-spent CTxOut (via CTxOutCompressor)
  */
 class Coin
 {
@@ -89,8 +88,7 @@ public:
         return out.IsNull();
     }
 
-    template <typename Stream>
-    void Serialize(Stream& s) const
+    unsigned int GetSerializeSize(int nType, int nVersion) const
     {
         assert(!IsSpent());
 
@@ -99,22 +97,59 @@ public:
             (fCoinBase ? 2 : 0) +
             (fCoinStake ? 1 : 0);
 
-        ::Serialize(s, VARINT(code));
-        ::Serialize(s, Using<TxOutCompression>(out));
+        return ::GetSerializeSize(
+                   VARINT(code),
+                   nType,
+                   nVersion) +
+               ::GetSerializeSize(
+                   CTxOutCompressor(REF(out)),
+                   nType,
+                   nVersion);
     }
 
     template <typename Stream>
-    void Unserialize(Stream& s)
+    void Serialize(Stream& s, int nType, int nVersion) const
+    {
+        assert(!IsSpent());
+
+        uint32_t code =
+            nHeight * 4 +
+            (fCoinBase ? 2 : 0) +
+            (fCoinStake ? 1 : 0);
+
+        ::Serialize(
+            s,
+            VARINT(code),
+            nType,
+            nVersion);
+
+        ::Serialize(
+            s,
+            CTxOutCompressor(REF(out)),
+            nType,
+            nVersion);
+    }
+
+    template <typename Stream>
+    void Unserialize(Stream& s, int nType, int nVersion)
     {
         uint32_t code = 0;
 
-        ::Unserialize(s, VARINT(code));
+        ::Unserialize(
+            s,
+            VARINT(code),
+            nType,
+            nVersion);
 
         nHeight = code >> 2;
         fCoinBase = (code & 2) != 0;
         fCoinStake = (code & 1) != 0;
 
-        ::Unserialize(s, Using<TxOutCompression>(out));
+        ::Unserialize(
+            s,
+            REF(CTxOutCompressor(out)),
+            nType,
+            nVersion);
     }
 
     size_t DynamicMemoryUsage() const
@@ -123,8 +158,26 @@ public:
     }
 };
 
-struct CCoinsCacheEntry {
+class SaltedOutpointHasher
+{
+private:
+    /** Salt */
+    const uint64_t k0, k1;
 
+public:
+    SaltedOutpointHasher();
+
+    /**
+     * This *must* return size_t. With Boost 1.46 on 32-bit systems the
+     * unordered_map will behave unpredictably if the custom hasher returns a
+     * uint64_t, resulting in failures when syncing the chain (#4634).
+     */
+    size_t operator()(const COutPoint& id) const {
+        return SipHashUint256Extra(k0, k1, id.hash, id.n);
+    }
+};
+
+struct CCoinsCacheEntry {
     Coin coin; // The actual cached data.
     unsigned char flags;
 
@@ -143,18 +196,19 @@ typedef std::unordered_map<COutPoint, CCoinsCacheEntry, SaltedOutpointHasher> CC
 class CCoinsViewCursor
 {
 public:
-    CCoinsViewCursor(const uint256& hashBlockIn) : hashBlock(hashBlockIn) {}
-    virtual ~CCoinsViewCursor() = default;
+    CCoinsViewCursor(const uint256 &hashBlockIn): hashBlock(hashBlockIn) {}
+    virtual ~CCoinsViewCursor() {}
 
     virtual bool GetKey(COutPoint& key) const = 0;
     virtual bool GetValue(Coin& coin) const = 0;
+    /* Don't care about GetKeySize here */
+    virtual unsigned int GetValueSize() const = 0;
 
     virtual bool Valid() const = 0;
     virtual void Next() = 0;
 
     //! Get best block at the time this cursor was created
-    const uint256& GetBestBlock() const { return hashBlock; }
-
+    const uint256 &GetBestBlock() const { return hashBlock; }
 private:
     uint256 hashBlock;
 };
@@ -173,12 +227,6 @@ public:
     //! Retrieve the block hash whose state this CCoinsView currently represents
     virtual uint256 GetBestBlock() const;
 
-    //! Retrieve the range of blocks that may have been only partially written.
-    //! If the database is in a consistent state, the result is the empty vector.
-    //! Otherwise, a two-element vector is returned consisting of the new and
-    //! the old block hash, in that order.
-    virtual std::vector<uint256> GetHeadBlocks() const;
-
     //! Do a bulk modification (multiple Coin changes + BestBlock change).
     //! The passed mapCoins can be modified.
     virtual bool BatchWrite(CCoinsMap& mapCoins, const uint256& hashBlock);
@@ -193,6 +241,7 @@ public:
     virtual size_t EstimateSize() const { return 0; }
 };
 
+
 /** CCoinsView backed by another CCoinsView */
 class CCoinsViewBacked : public CCoinsView
 {
@@ -204,7 +253,6 @@ public:
     bool GetCoin(const COutPoint& outpoint, Coin& coin) const override;
     bool HaveCoin(const COutPoint& outpoint) const override;
     uint256 GetBestBlock() const override;
-    std::vector<uint256> GetHeadBlocks() const override;
     void SetBackend(CCoinsView& viewIn);
     bool BatchWrite(CCoinsMap& mapCoins, const uint256& hashBlock) override;
     CCoinsViewCursor* Cursor() const override;
@@ -320,30 +368,6 @@ private:
 void AddCoins(CCoinsViewCache& cache, const CTransaction& tx, int nHeight);
 
 //! Utility function to find any unspent output with a given txid.
-const Coin& AccessByTxid(const CCoinsViewCache& cache, const Txid& txid);
+const Coin& AccessByTxid(const CCoinsViewCache& cache, const uint256& txid);
 
-/**
- * This is a minimally invasive approach to shutdown on LevelDB read errors from the
- * chainstate, while keeping user interface out of the common library, which is shared
- * between bitcoind, and bitcoin-qt and non-server tools.
- *
- * Writes do not need similar protection, as failure to write is handled by the caller.
- */
-class CCoinsViewErrorCatcher final : public CCoinsViewBacked
-{
-public:
-    explicit CCoinsViewErrorCatcher(CCoinsView* view) : CCoinsViewBacked(view) {}
-
-    void AddReadErrCallback(std::function<void()> f) {
-        m_err_callbacks.emplace_back(std::move(f));
-    }
-
-    bool GetCoin(const COutPoint &outpoint, Coin &coin) const override;
-    bool HaveCoin(const COutPoint &outpoint) const override;
-
-private:
-    /** A list of callbacks to execute upon leveldb read error. */
-    std::vector<std::function<void()>> m_err_callbacks;
-};
-
-#endif // SCHILLINGCOIN_COINS_H
+#endif // BITCOIN_COINS_H

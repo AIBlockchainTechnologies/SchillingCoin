@@ -9,31 +9,25 @@
 #define SCHILLINGCOIN_QT_WALLETMODEL_H
 
 #include "askpassphrasedialog.h"
-#include "interfaces/wallet.h"
-#include "operationresult.h"
-#include "support/allocators/secure.h"
-#include "support/allocators/zeroafterfree.h"
-#include "wallet/wallet.h"
 #include "walletmodeltransaction.h"
 
+#include "allocators.h"
+#include "operationresult.h"
+#include "support/allocators/zeroafterfree.h"
+#include "wallet/wallet.h"
+
 #include <map>
-#include <memory>
 #include <vector>
 
 #include <QObject>
 
+#include <boost/signals2/connection.hpp>
+
 class AddressTableModel;
-class ClientModel;
 class OptionsModel;
-class PlatformStyle;
 class RecentRequestsTableModel;
 class TransactionTableModel;
 class WalletModelTransaction;
-
-namespace interfaces {
-class Handler;
-class Wallet;
-} // namespace interfaces
 
 class CCoinControl;
 class CKeyID;
@@ -61,6 +55,7 @@ public:
     QString address;
     QString label;
     AvailableCoinsType inputType;
+    bool useSwiftTX = false;
 
     // Cold staking.
     bool isP2CS = false;
@@ -75,24 +70,27 @@ public:
     static const int CURRENT_VERSION = 1;
     int nVersion;
 
-    SERIALIZE_METHODS(SendCoinsRecipient, obj)
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
     {
-        std::string sAddress = obj.address.toStdString();
-        std::string sLabel = obj.label.toStdString();
-        std::string sMessage = obj.message.toStdString();
+        std::string sAddress = address.toStdString();
+        std::string sLabel = label.toStdString();
+        std::string sMessage = message.toStdString();
 
-        READWRITE(obj.nVersion);
-        READWRITE(
-            sAddress,
-            sLabel,
-            obj.amount,
-            sMessage);
+        READWRITE(this->nVersion);
+        nVersion = this->nVersion;
+        READWRITE(sAddress);
+        READWRITE(sLabel);
+        READWRITE(amount);
+        READWRITE(sMessage);
 
-        SER_READ(obj,
-            obj.address = QString::fromStdString(sAddress);
-            obj.label = QString::fromStdString(sLabel);
-            obj.message = QString::fromStdString(sMessage);
-        );
+        if (ser_action.ForRead()) {
+            address = QString::fromStdString(sAddress);
+            label = QString::fromStdString(sLabel);
+            message = QString::fromStdString(sMessage);
+        }
     }
 };
 
@@ -102,10 +100,8 @@ class WalletModel : public QObject
     Q_OBJECT
 
 public:
-    explicit WalletModel(std::unique_ptr<interfaces::Wallet> wallet, ClientModel& client_model, const PlatformStyle* platformStyle, QObject* parent = nullptr);
+    explicit WalletModel(CWallet* wallet, OptionsModel* optionsModel, QObject* parent = 0);
     ~WalletModel();
-
-    interfaces::Wallet& wallet() const { return *m_wallet; }
 
     enum StatusCode // Returned by sendCoins
     {
@@ -178,10 +174,6 @@ public:
     };
 
     void setWalletDefaultFee(CAmount fee = DEFAULT_TRANSACTION_FEE);
-    bool hasWalletCustomFee();
-    bool getWalletCustomFee(CAmount& nFeeRet);
-    void setWalletCustomFee(bool fUseCustomFee, const CAmount nFee = DEFAULT_TRANSACTION_FEE);
-    CAmount getNetMinFee();
 
     const CWalletTx* getTx(uint256 id);
 
@@ -278,7 +270,7 @@ public:
     bool isSpent(const COutPoint& outpoint) const;
     void listCoins(std::map<QString, std::vector<COutput> >& mapCoins) const;
 
-    bool isLockedCoin(const COutPoint& output) const;
+    bool isLockedCoin(uint256 hash, unsigned int n) const;
     void lockCoin(COutPoint& output);
     void unlockCoin(COutPoint& output);
     void listLockedCoins(std::vector<COutPoint>& vOutpts);
@@ -290,19 +282,7 @@ public:
     bool hdEnabled() const;
 
 private:
-    std::unique_ptr<interfaces::Wallet> m_wallet;
-    std::unique_ptr<interfaces::Handler> m_handler_unload;
-    std::unique_ptr<interfaces::Handler> m_handler_status_changed;
-    std::unique_ptr<interfaces::Handler> m_handler_address_book_changed;
-    std::unique_ptr<interfaces::Handler> m_handler_transaction_changed;
-    std::unique_ptr<interfaces::Handler> m_handler_show_progress;
-    std::unique_ptr<interfaces::Handler> m_handler_watch_only_changed;
-    std::unique_ptr<interfaces::Handler> m_handler_multisig_changed;
-    std::unique_ptr<interfaces::Handler> m_handler_can_get_addrs_changed;
-
-    ClientModel* m_client_model;
-    const PlatformStyle* m_platform_style;
-
+    CWallet* wallet;
     bool fHaveWatchOnly;
     bool fHaveMultiSig;
     bool fForceCheckBalanceChanged;
@@ -336,6 +316,9 @@ private:
     void unsubscribeFromCoreSignals();
     Q_INVOKABLE void checkBalanceChanged();
 
+    // Stored connections for deterministic disconnect
+    boost::signals2::connection m_connNotifyAddressBookChanged;
+
 Q_SIGNALS:
     // Signal that balance in wallet changed
     void balanceChanged(const CAmount& balance, const CAmount& lockedBalance, const CAmount& unconfirmedBalance, const CAmount& immatureBalance,
@@ -360,9 +343,6 @@ Q_SIGNALS:
 
     // Show progress dialog e.g. for rescan
     void showProgress(const QString& title, int nProgress);
-
-    // Signal that wallet is about to be removed
-    void unload();
 
     // Watch-only address added
     void notifyWatchonlyChanged(bool fHaveWatchonly);

@@ -8,75 +8,40 @@
 #ifndef SCHILLINGCOIN_WALLETDB_H
 #define SCHILLINGCOIN_WALLETDB_H
 
-#include "addresstype.h"
-#include "consensus/amount.h"
+#include "amount.h"
 #include "key.h"
 #include "keystore.h"
 #include "stubs/legacy_zerocoin_consensus.h"
-#include "wallet/bdb.h"
 #include "wallet/db.h"
+#include "wallet/bdb.h"
 #include "wallet/hdchain.h"
 
-#include <functional>
 #include <list>
 #include <stdint.h>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
+class CAccount;
+class CAccountingEntry;
 struct CBlockLocator;
-class CHDWalletDB;
+class CKeyPool;
+class CMasterKey;
 class CScript;
+class CWallet;
+class CWalletTx;
 class uint160;
 class uint256;
 
-namespace wallet {
-
-class CAccount;
-class CAccountingEntry;
-class CKeyPool;
-class CMasterKey;
-class CWallet;
-class CWalletTx;
-struct WalletContext;
-
-/** Error statuses for the wallet database.
- * Values are ordered by severity. When multiple errors occur, the most
- * severe status, represented by the highest value, is returned.
- */
-enum class DBErrors : int
-{
-    LOAD_OK = 0,
-    NEED_RESCAN = 1,
-    NEED_REWRITE = 2,
-    NONCRITICAL_ERROR = 3,
-    TOO_NEW = 4,
-    LOAD_FAIL = 5,
-    CORRUPT = 6,
+/** Error statuses for the wallet database */
+enum DBErrors {
+    DB_LOAD_OK,
+    DB_CORRUPT,
+    DB_NONCRITICAL_ERROR,
+    DB_TOO_NEW,
+    DB_LOAD_FAIL,
+    DB_NEED_REWRITE
 };
-
-namespace DBKeys {
-
-extern const std::string FLAGS;
-extern const std::string MASTER_KEY;
-
-extern const std::string PART_EXTACC;
-extern const std::string PART_EXTKEY;
-extern const std::string PART_EXTKEYNAMED;
-extern const std::string PART_EXTKEYPACK;
-extern const std::string PART_FLAG;
-extern const std::string PART_LEXTKEYCK;
-extern const std::string LOCKED_UTXO;
-extern const std::string PART_LOCKEDBLINDOUTPUT;
-extern const std::string PART_LOCKEDUTXO;
-extern const std::string PART_STEALTHCHILDKEYPACK;
-extern const std::string PART_SXADDR;
-extern const std::string PART_SXADDRKEYPACK;
-extern const std::string PART_SXKEYMETADATA;
-extern const std::string PART_WALLETSETTING;
-
-} // namespace DBKeys
 
 class CKeyMetadata
 {
@@ -102,14 +67,17 @@ public:
         nCreateTime = nCreateTime_;
     }
 
-    SERIALIZE_METHODS(CKeyMetadata, obj)
-    {
-        READWRITE(obj.nVersion);
-        READWRITE(obj.nCreateTime);
+    ADD_SERIALIZE_METHODS;
 
-        if (obj.nVersion >= VERSION_WITH_KEY_ORIGIN) {
-            READWRITE(obj.key_origin);
-            READWRITE(obj.has_key_origin);
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
+    {
+        READWRITE(this->nVersion);
+        READWRITE(nCreateTime);
+
+        if (this->nVersion >= VERSION_WITH_KEY_ORIGIN) {
+            READWRITE(key_origin);
+            READWRITE(has_key_origin);
         }
     }
 
@@ -122,12 +90,6 @@ public:
     }
 };
 
-struct DbTxnListener
-{
-    std::function<void()> on_commit;
-    std::function<void()> on_abort;
-};
-
 /**
  * Access to the wallet database.
  *
@@ -137,8 +99,6 @@ struct DbTxnListener
  */
 class WalletBatch
 {
-    friend class ::CHDWalletDB;
-
 private:
     template <typename K, typename T>
     bool WriteIC(const K& key, const T& value, bool fOverwrite = true)
@@ -164,12 +124,9 @@ private:
 
 public:
     explicit WalletBatch(
-        wallet::WalletDatabase& database,
-        bool flush_on_close = true) :
-        m_batch(database.MakeBatch(flush_on_close)),
-        m_database(database)
-    {
-    }
+        WalletDatabase& database,
+        const char* pszMode = "r+",
+        bool fFlushOnClose = true);
 
     WalletBatch(const WalletBatch&) = delete;
     WalletBatch& operator=(const WalletBatch&) = delete;
@@ -180,7 +137,7 @@ public:
     bool WritePurpose(const std::string& strAddress, const std::string& purpose);
     bool ErasePurpose(const std::string& strAddress);
 
-    bool WriteTx(const CWalletTx& wtx);
+    bool WriteTx(uint256 hash, const CWalletTx& wtx);
     bool EraseTx(uint256 hash);
 
     bool WriteKey(const CPubKey& vchPubKey, const CPrivKey& vchPrivKey, const CKeyMetadata& keyMeta);
@@ -201,8 +158,6 @@ public:
     bool WriteOrderPosNext(int64_t nOrderPosNext);
 
     bool WriteStakeSplitThreshold(CAmount nStakeSplitThreshold);
-    bool WriteUseCustomFee(bool fUse);
-    bool WriteCustomFeeValue(const CAmount& nCustomFee);
     bool WriteMultiSend(std::vector<std::pair<std::string, int> > vMultiSend);
     bool EraseMultiSend(std::vector<std::pair<std::string, int> > vMultiSend);
     bool WriteMSettings(bool fMultiSendStake, bool fMultiSendMasternode, int nLastMultiSendHeight);
@@ -215,10 +170,6 @@ public:
     bool ErasePool(int64_t nPool);
 
     bool WriteMinVersion(int nVersion);
-    bool WriteWalletFlags(uint64_t flags);
-
-    bool WriteLockedUTXO(const COutPoint& output);
-    bool EraseLockedUTXO(const COutPoint& output);
 
     /// This writes directly to the database, and will not update the CWallet's cached accounting entries!
     /// Use wallet.AddAccountingEntry instead, to write *and* update its caches.
@@ -231,8 +182,6 @@ public:
     bool WriteDestData(const std::string& address, const std::string& key, const std::string& value);
     /// Erase destination data tuple from wallet database
     bool EraseDestData(const std::string& address, const std::string& key);
-    /// Erase all destination data associated with an address.
-    bool EraseAddressData(const CTxDestination& dest);
 
     CAmount GetAccountCreditDebit(const std::string& strAccount);
     void ListAccountCreditDebit(const std::string& strAccount, std::list<CAccountingEntry>& acentries);
@@ -286,11 +235,6 @@ public:
     //! Abort current transaction
     bool TxnAbort();
 
-    bool HasActiveTxn() { return m_batch->HasActiveTxn(); }
-
-    //! Registers db txn callback functions
-    void RegisterTxnListener(const DbTxnListener& l);
-
     //! Read wallet version
     bool ReadVersion(int& nVersion);
 
@@ -308,35 +252,17 @@ public:
     bool EraseZSCHSeed();
     bool EraseZSCHSeed_deprecated();
 
-protected:
-    std::unique_ptr<wallet::DatabaseBatch> m_batch;
-    wallet::WalletDatabase& m_database;
-
 private:
+    std::unique_ptr<DatabaseBatch> m_batch;
+    WalletDatabase& m_database;
+
     bool WriteAccountingEntry(const uint64_t nAccEntryNum, const CAccountingEntry& acentry);
-
-    // External functions listening to the current db txn outcome.
-    // Listeners are cleared at the end of the transaction.
-    std::vector<DbTxnListener> m_txn_listeners;
 };
-
-/**
- * Executes the provided function within a wallet database transaction.
- *
- * Database changes are committed atomically when the function succeeds and
- * rolled back when it fails.
- */
-bool RunWithinTxn(wallet::WalletDatabase& database, std::string_view process_desc, const std::function<bool(WalletBatch&)>& func);
 
 //! Called during init: Automatic backups
 bool AutoBackupWallet(CWallet& wallet, std::string& strBackupWarning, std::string& strBackupError);
 
 //! Compacts BDB state so that wallet.dat is self-contained (if there are changes)
-void MaybeCompactWalletDB(WalletContext& context);
-
-/** Return an object providing access to a temporary in-memory BDB database. */
-std::unique_ptr<WalletDatabase> CreateMockWalletDatabaseBDB();
-
-} // namespace wallet
+void MaybeCompactWalletDB();
 
 #endif // SCHILLINGCOIN_WALLETDB_H

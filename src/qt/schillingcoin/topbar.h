@@ -5,14 +5,13 @@
 #ifndef TOPBAR_H
 #define TOPBAR_H
 
-#include "consensus/amount.h"
-#include "qt/schillingcoin/lockunlock.h"
-#include "qt/schillingcoin/pwidget.h"
-
-#include <QLabel>
-#include <QProgressBar>
-#include <QTimer>
 #include <QWidget>
+#include <QLabel>
+#include "qt/schillingcoin/pwidget.h"
+#include "qt/schillingcoin/lockunlock.h"
+#include "amount.h"
+#include <QTimer>
+#include <QProgressBar>
 
 class SchillingCoinGUI;
 class WalletModel;

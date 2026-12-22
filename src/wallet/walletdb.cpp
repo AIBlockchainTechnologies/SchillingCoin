@@ -6,6 +6,7 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "fs.h"
 #include "key_io.h"
 #include "protocol.h"
 #include "reverse_iterate.h"
@@ -14,20 +15,15 @@
 #include "txdb.h"
 #include "uint256.h"
 #include "util.h"
-#include "util/fs.h"
 #include "util/string.h"
 #include "util/system.h"
 #include "utiltime.h"
-#ifdef USE_BDB
-#include "wallet/bdb.h"
-#endif
 #include "wallet/wallet.h"
 #include "wallet/walletdb.h"
 #include "wallet/walletutil.h"
 
 #include <algorithm>
 #include <atomic>
-#include <cassert>
 #include <map>
 
 #include <boost/filesystem.hpp>
@@ -36,32 +32,13 @@
 
 static uint64_t nAccountingEntryNumber = 0;
 
-namespace wallet {
-namespace DBKeys {
-
-const std::string FLAGS{"flags"};
-const std::string LOCKED_UTXO{"lockedutxo"};
-const std::string MASTER_KEY{"mkey"};
-
-const std::string PART_EXTACC{"eacc"};
-const std::string PART_EXTKEY{"ek32"};
-const std::string PART_EXTKEYNAMED{"eknm"};
-const std::string PART_EXTKEYPACK{"epak"};
-const std::string PART_FLAG{"flag"};
-const std::string PART_LEXTKEYCK{"elck"};
-const std::string PART_LOCKEDBLINDOUTPUT{"lao"};
-const std::string PART_LOCKEDUTXO{"luo"};
-const std::string PART_STEALTHCHILDKEYPACK{"ecpk"};
-const std::string PART_SXADDR{"sxad"};
-const std::string PART_SXADDRKEYPACK{"espk"};
-const std::string PART_SXKEYMETADATA{"sxkm"};
-const std::string PART_WALLETSETTING{"wset"};
-
-} // namespace DBKeys
-
 //
 // WalletBatch
 //
+
+WalletBatch::WalletBatch(WalletDatabase& database, const char* pszMode, bool fFlushOnClose) : m_batch(database.MakeBatch(pszMode, fFlushOnClose)), m_database(database)
+{
+}
 
 bool WalletBatch::WriteName(const std::string& strAddress, const std::string& strName)
 {
@@ -85,9 +62,9 @@ bool WalletBatch::ErasePurpose(const std::string& strPurpose)
     return EraseIC(std::make_pair(std::string("purpose"), strPurpose));
 }
 
-bool WalletBatch::WriteTx(const CWalletTx& wtx)
+bool WalletBatch::WriteTx(uint256 hash, const CWalletTx& wtx)
 {
-    return WriteIC(std::make_pair(std::string("tx"), wtx.GetHash()), wtx);
+    return WriteIC(std::make_pair(std::string("tx"), hash), wtx);
 }
 
 bool WalletBatch::EraseTx(uint256 hash)
@@ -108,7 +85,7 @@ bool WalletBatch::WriteKey(const CPubKey& vchPubKey, const CPrivKey& vchPrivKey,
     vchKey.insert(vchKey.end(), vchPubKey.begin(), vchPubKey.end());
     vchKey.insert(vchKey.end(), vchPrivKey.begin(), vchPrivKey.end());
 
-    return WriteIC(std::make_pair(std::string("key"), vchPubKey), std::make_pair(vchPrivKey, Hash(vchKey)), false);
+    return WriteIC(std::make_pair(std::string("key"), vchPubKey), std::make_pair(vchPrivKey, Hash(vchKey.begin(), vchKey.end())), false);
 
 }
 
@@ -191,16 +168,6 @@ bool WalletBatch::WriteOrderPosNext(int64_t nOrderPosNext)
 bool WalletBatch::WriteStakeSplitThreshold(CAmount nStakeSplitThreshold)
 {
     return WriteIC(std::string("stakeSplitThreshold"), nStakeSplitThreshold);
-}
-
-bool WalletBatch::WriteUseCustomFee(bool fUse)
-{
-    return WriteIC(std::string("fUseCustomFee"), fUse);
-}
-
-bool WalletBatch::WriteCustomFeeValue(const CAmount& nCustomFee)
-{
-    return WriteIC(std::string("nCustomFee"), nCustomFee);
 }
 
 // presstab HyperStake
@@ -305,21 +272,6 @@ bool WalletBatch::WriteMinVersion(int nVersion)
     return WriteIC(std::string("minversion"), nVersion);
 }
 
-bool WalletBatch::WriteWalletFlags(uint64_t flags)
-{
-    return WriteIC(DBKeys::FLAGS, flags);
-}
-
-bool WalletBatch::WriteLockedUTXO(const COutPoint& output)
-{
-    return WriteIC(std::make_pair(DBKeys::LOCKED_UTXO, std::make_pair(output.hash, output.n)), uint8_t{'1'});
-}
-
-bool WalletBatch::EraseLockedUTXO(const COutPoint& output)
-{
-    return EraseIC(std::make_pair(DBKeys::LOCKED_UTXO, std::make_pair(output.hash, output.n)));
-}
-
 bool WalletBatch::ReadAccount(const std::string& strAccount, CAccount& account)
 {
     account.SetNull();
@@ -360,57 +312,76 @@ void WalletBatch::ListAccountCreditDebit(const std::string& strAccount, std::lis
 {
     const bool fAllAccounts = (strAccount == "*");
 
-    DataStream prefix{};
-    prefix << std::string("acentry");
-
-    const std::span<const std::byte> prefix_bytes{
-        reinterpret_cast<const std::byte*>(prefix.data()),
-        prefix.size()};
-
-    std::unique_ptr<DatabaseCursor> cursor =
-        m_batch->GetNewPrefixCursor(prefix_bytes);
-
-    if (!cursor) {
+    if (!m_batch->StartCursor()) {
         throw std::runtime_error(
             "WalletBatch::ListAccountCreditDebit() : cannot create DB cursor");
     }
 
-    while (true) {
-        DataStream ssKey{};
-        DataStream ssValue{};
+    bool setRange = true;
 
-        const DatabaseCursor::Status status =
-            cursor->Next(ssKey, ssValue);
+    try {
+        while (true) {
+            CDataStream ssKey(
+                SER_DISK,
+                CLIENT_VERSION);
 
-        if (status == DatabaseCursor::Status::DONE) {
-            break;
+            if (setRange) {
+                ssKey << std::make_pair(
+                    std::string("acentry"),
+                    std::make_pair(
+                        fAllAccounts
+                            ? std::string("")
+                            : strAccount,
+                        uint64_t(0)));
+            }
+
+            CDataStream ssValue(
+                SER_DISK,
+                CLIENT_VERSION);
+
+            bool complete = false;
+
+            if (!m_batch->ReadAtCursor(
+                    ssKey,
+                    ssValue,
+                    setRange,
+                    complete)) {
+                throw std::runtime_error(
+                    "WalletBatch::ListAccountCreditDebit() : error scanning DB");
+            }
+
+            setRange = false;
+
+            if (complete) {
+                break;
+            }
+
+            std::string strType;
+            ssKey >> strType;
+
+            if (strType != "acentry") {
+                break;
+            }
+
+            CAccountingEntry acentry;
+            ssKey >> acentry.strAccount;
+
+            if (!fAllAccounts &&
+                acentry.strAccount != strAccount) {
+                break;
+            }
+
+            ssValue >> acentry;
+            ssKey >> acentry.nEntryNo;
+
+            entries.push_back(acentry);
         }
-
-        if (status == DatabaseCursor::Status::FAIL) {
-            throw std::runtime_error(
-                "WalletBatch::ListAccountCreditDebit() : error scanning DB");
-        }
-
-        std::string strType;
-        ssKey >> strType;
-
-        if (strType != "acentry") {
-            break;
-        }
-
-        CAccountingEntry acentry;
-        ssKey >> acentry.strAccount;
-
-        if (!fAllAccounts &&
-            acentry.strAccount != strAccount) {
-            continue;
-        }
-
-        ssValue >> acentry;
-        ssKey >> acentry.nEntryNo;
-
-        entries.push_back(acentry);
+    } catch (...) {
+        m_batch->CloseCursor();
+        throw;
     }
+
+    m_batch->CloseCursor();
 }
 
 DBErrors WalletBatch::ReorderTransactions(CWallet* pwallet)
@@ -441,14 +412,16 @@ DBErrors WalletBatch::ReorderTransactions(CWallet* pwallet)
         CWalletTx* const pwtx = (*it).second.first;
         CAccountingEntry* const pacentry = (*it).second.second;
         int64_t& nOrderPos = (pwtx != 0) ? pwtx->nOrderPos : pacentry->nOrderPos;
+
         if (nOrderPos == -1) {
             nOrderPos = nOrderPosNext++;
             nOrderPosOffsets.push_back(nOrderPos);
+
             if (pwtx) {
-                if (!WriteTx(*pwtx))
-                    return DBErrors::LOAD_FAIL;
+                if (!WriteTx(pwtx->GetHash(), *pwtx))
+                    return DB_LOAD_FAIL;
             } else if (!WriteAccountingEntry(pacentry->nEntryNo, *pacentry))
-                return DBErrors::LOAD_FAIL;
+                return DB_LOAD_FAIL;
         } else {
             int64_t nOrderPosOff = 0;
             for (const int64_t& nOffsetStart : nOrderPosOffsets) {
@@ -457,18 +430,21 @@ DBErrors WalletBatch::ReorderTransactions(CWallet* pwallet)
             }
             nOrderPos += nOrderPosOff;
             nOrderPosNext = std::max(nOrderPosNext, nOrderPos + 1);
+
             if (!nOrderPosOff)
                 continue;
+
             // Since we're changing the order, write it back
             if (pwtx) {
-                if (!WriteTx(*pwtx))
-                    return DBErrors::LOAD_FAIL;
+                if (!WriteTx(pwtx->GetHash(), *pwtx))
+                    return DB_LOAD_FAIL;
             } else if (!WriteAccountingEntry(pacentry->nEntryNo, *pacentry))
-                return DBErrors::LOAD_FAIL;
+                return DB_LOAD_FAIL;
         }
     }
     WriteOrderPosNext(nOrderPosNext);
-    return DBErrors::LOAD_OK;
+
+    return DB_LOAD_OK;
 }
 
 class CWalletScanState
@@ -509,58 +485,31 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, CW
         } else if (strType == "tx") {
             uint256 hash;
             ssKey >> hash;
-
-            bool load_result = true;
-            const auto fill_wtx = [&](CWalletTx& wtx, bool new_tx) {
-                if (!new_tx) {
-                    strErr = "Error: duplicate transaction found in wallet database";
-                    load_result = false;
-                    return false;
-                }
-
-                ssValue >> wtx;
-                if (wtx.GetHash() != hash) {
-                    load_result = false;
-                    return false;
-                }
-
-                // Undo serialize changes in 31600.
-                if (31404 <= wtx.fTimeReceivedIsTxTime &&
-                    wtx.fTimeReceivedIsTxTime <= 31703) {
-                    if (!ssValue.empty()) {
-                        char fTmp;
-                        char fUnused;
-                        ssValue >> fTmp >> fUnused >> wtx.strFromAccount;
-                        strErr = strprintf(
-                            "LoadWallet() upgrading tx ver=%d %d '%s' %s",
-                            wtx.fTimeReceivedIsTxTime,
-                            fTmp,
-                            wtx.strFromAccount,
-                            hash.ToString());
-                        wtx.fTimeReceivedIsTxTime = fTmp;
-                    } else {
-                        strErr = strprintf(
-                            "LoadWallet() repairing tx ver=%d %s",
-                            wtx.fTimeReceivedIsTxTime,
-                            hash.ToString());
-                        wtx.fTimeReceivedIsTxTime = 0;
-                    }
-                    wss.vWalletUpgrade.push_back(hash);
-                }
-
-                if (wtx.nOrderPos == -1) {
-                    wss.fAnyUnordered = true;
-                }
-
-                return true;
-            };
-
-            if (!pwallet->LoadToWallet(hash, fill_wtx)) {
+            CWalletTx wtx;
+            ssValue >> wtx;
+            if (wtx.GetHash() != hash)
                 return false;
+
+            // Undo serialize changes in 31600
+            if (31404 <= wtx.fTimeReceivedIsTxTime && wtx.fTimeReceivedIsTxTime <= 31703) {
+                if (!ssValue.empty()) {
+                    char fTmp;
+                    char fUnused;
+                    ssValue >> fTmp >> fUnused >> wtx.strFromAccount;
+                    strErr = strprintf("LoadWallet() upgrading tx ver=%d %d '%s' %s",
+                        wtx.fTimeReceivedIsTxTime, fTmp, wtx.strFromAccount, hash.ToString());
+                    wtx.fTimeReceivedIsTxTime = fTmp;
+                } else {
+                    strErr = strprintf("LoadWallet() repairing tx ver=%d %s", wtx.fTimeReceivedIsTxTime, hash.ToString());
+                    wtx.fTimeReceivedIsTxTime = 0;
+                }
+                wss.vWalletUpgrade.push_back(hash);
             }
-            if (!load_result) {
-                return false;
-            }
+
+            if (wtx.nOrderPos == -1)
+                wss.fAnyUnordered = true;
+
+            pwallet->AddToWallet(wtx, true, nullptr);
         } else if (strType == "acentry") {
             std::string strAccount;
             ssKey >> strAccount;
@@ -636,7 +585,7 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, CW
                 vchKey.insert(vchKey.end(), vchPubKey.begin(), vchPubKey.end());
                 vchKey.insert(vchKey.end(), pkey.begin(), pkey.end());
 
-                if (Hash(vchKey) != hash) {
+                if (Hash(vchKey.begin(), vchKey.end()) != hash) {
                     strErr = "Error reading wallet database: CPubKey/CPrivKey corrupt";
                     return false;
                 }
@@ -727,13 +676,9 @@ bool ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue, CW
             // if ~1, force the value to the default to prevent thousands of accidental UTXO splits
             if (pwallet->nStakeSplitThreshold > 0 && pwallet->nStakeSplitThreshold <= 1 * COIN) {
                 LogPrintf("WalletDB : nStakeSplitThreshold is too low (%u), setting to %u instead...\n", pwallet->nStakeSplitThreshold / COIN,
-                                                                                                        (int)CWallet::DEFAULT_STAKE_SPLIT_THRESHOLD);
+                                                                                                         (int)CWallet::DEFAULT_STAKE_SPLIT_THRESHOLD);
                 pwallet->nStakeSplitThreshold = CWallet::DEFAULT_STAKE_SPLIT_THRESHOLD * COIN;
             }
-        } else if (strType == "fUseCustomFee") {
-            ssValue >> pwallet->fUseCustomFee;
-        } else if (strType == "nCustomFee") {
-            ssValue >> pwallet->nCustomFee;
         } else if (strType == "multisend") //presstab HyperStake
         {
             unsigned int i;
@@ -824,9 +769,11 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
 {
     CWalletScanState wss;
     bool fNoncriticalErrors = false;
-    DBErrors result = DBErrors::LOAD_OK;
+    DBErrors result = DB_LOAD_OK;
 
     LOCK(pwallet->cs_wallet);
+
+    bool cursorOpen = false;
 
     try {
         int nMinVersion = 0;
@@ -835,31 +782,20 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
                 std::string("minversion"),
                 nMinVersion)) {
             if (nMinVersion > CLIENT_VERSION) {
-                return DBErrors::TOO_NEW;
+                return DB_TOO_NEW;
             }
 
             pwallet->LoadMinVersion(nMinVersion);
         }
 
-        // Load wallet flags, so they are known when processing other records.
-        // The FLAGS key is absent during wallet creation.
-        uint64_t flags;
-        if (m_batch->Read(DBKeys::FLAGS, flags)) {
-            if (!pwallet->LoadWalletFlags(flags)) {
-                pwallet->WalletLogPrintf("Error reading wallet database: Unknown non-tolerable wallet flags found\n");
-                return DBErrors::CORRUPT;
-            }
-        }
-
-        std::unique_ptr<wallet::DatabaseCursor> cursor =
-            m_batch->GetNewCursor();
-
-        if (!cursor) {
+        if (!m_batch->StartCursor()) {
             LogPrintf(
                 "Error getting wallet database cursor\n");
 
-            return DBErrors::CORRUPT;
+            return DB_CORRUPT;
         }
+
+        cursorOpen = true;
 
         while (true) {
             CDataStream ssKey(
@@ -870,22 +806,21 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
                 SER_DISK,
                 CLIENT_VERSION);
 
-            const wallet::DatabaseCursor::Status status =
-                cursor->Next(
+            bool complete = false;
+
+            if (!m_batch->ReadAtCursor(
                     ssKey,
-                    ssValue);
-
-            if (status ==
-                wallet::DatabaseCursor::Status::DONE) {
-                break;
-            }
-
-            if (status ==
-                wallet::DatabaseCursor::Status::FAIL) {
+                    ssValue,
+                    false,
+                    complete)) {
                 LogPrintf(
                     "Error reading next record from wallet database\n");
 
-                result = DBErrors::CORRUPT;
+                result = DB_CORRUPT;
+                break;
+            }
+
+            if (complete) {
                 break;
             }
 
@@ -903,7 +838,7 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
                 // Other individual record errors are treated as noncritical.
                 if (IsKeyType(strType) ||
                     strType == "defaultkey") {
-                    result = DBErrors::CORRUPT;
+                    result = DB_CORRUPT;
                 } else {
                     fNoncriticalErrors = true;
 
@@ -922,19 +857,30 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
                     strErr);
             }
         }
+
+        m_batch->CloseCursor();
+        cursorOpen = false;
     } catch (const boost::thread_interrupted&) {
+        if (cursorOpen) {
+            m_batch->CloseCursor();
+        }
+
         throw;
     } catch (...) {
-        result = DBErrors::CORRUPT;
+        if (cursorOpen) {
+            m_batch->CloseCursor();
+        }
+
+        result = DB_CORRUPT;
     }
 
     if (fNoncriticalErrors &&
-        result == DBErrors::LOAD_OK) {
-        result = DBErrors::NONCRITICAL_ERROR;
+        result == DB_LOAD_OK) {
+        result = DB_NONCRITICAL_ERROR;
     }
 
     // Any wallet corruption at all: skip rewriting or upgrading.
-    if (result != DBErrors::LOAD_OK) {
+    if (result != DB_LOAD_OK) {
         return result;
     }
 
@@ -956,14 +902,16 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
     }
 
     for (uint256 hash : wss.vWalletUpgrade) {
-        WriteTx(pwallet->mapWallet[hash]);
+        WriteTx(
+            hash,
+            pwallet->mapWallet[hash]);
     }
 
     // Rewrite encrypted wallets of versions 0.4.0 and 0.5.0rc.
     if (wss.fIsEncrypted &&
         (wss.nFileVersion == 40000 ||
          wss.nFileVersion == 50000)) {
-        return DBErrors::NEED_REWRITE;
+        return DB_NEED_REWRITE;
     }
 
     if (wss.nFileVersion < CLIENT_VERSION) {
@@ -980,12 +928,23 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
         "*",
         pwallet->laccentries);
 
+    for (CAccountingEntry& entry :
+         pwallet->laccentries) {
+        pwallet->wtxOrdered.insert(
+            std::make_pair(
+                entry.nOrderPos,
+                CWallet::TxPair(
+                    (CWalletTx*)0,
+                    &entry)));
+    }
+
     return result;
 }
 
 DBErrors WalletBatch::FindWalletTx(CWallet* pwallet, std::vector<uint256>& vTxHash, std::vector<CWalletTx>& vWtx)
 {
-    DBErrors result = DBErrors::LOAD_OK;
+    DBErrors result = DB_LOAD_OK;
+    bool cursorOpen = false;
 
     try {
         LOCK(pwallet->cs_wallet);
@@ -996,21 +955,20 @@ DBErrors WalletBatch::FindWalletTx(CWallet* pwallet, std::vector<uint256>& vTxHa
                 std::string("minversion"),
                 nMinVersion)) {
             if (nMinVersion > CLIENT_VERSION) {
-                return DBErrors::TOO_NEW;
+                return DB_TOO_NEW;
             }
 
             pwallet->LoadMinVersion(nMinVersion);
         }
 
-        std::unique_ptr<wallet::DatabaseCursor> cursor =
-            m_batch->GetNewCursor();
-
-        if (!cursor) {
+        if (!m_batch->StartCursor()) {
             LogPrintf(
                 "Error getting wallet database cursor\n");
 
-            return DBErrors::CORRUPT;
+            return DB_CORRUPT;
         }
+
+        cursorOpen = true;
 
         while (true) {
             CDataStream ssKey(
@@ -1021,22 +979,21 @@ DBErrors WalletBatch::FindWalletTx(CWallet* pwallet, std::vector<uint256>& vTxHa
                 SER_DISK,
                 CLIENT_VERSION);
 
-            const wallet::DatabaseCursor::Status status =
-                cursor->Next(
+            bool complete = false;
+
+            if (!m_batch->ReadAtCursor(
                     ssKey,
-                    ssValue);
-
-            if (status ==
-                wallet::DatabaseCursor::Status::DONE) {
-                break;
-            }
-
-            if (status ==
-                wallet::DatabaseCursor::Status::FAIL) {
+                    ssValue,
+                    false,
+                    complete)) {
                 LogPrintf(
                     "Error reading next record from wallet database\n");
 
-                result = DBErrors::CORRUPT;
+                result = DB_CORRUPT;
+                break;
+            }
+
+            if (complete) {
                 break;
             }
 
@@ -1054,10 +1011,21 @@ DBErrors WalletBatch::FindWalletTx(CWallet* pwallet, std::vector<uint256>& vTxHa
                 vWtx.push_back(wtx);
             }
         }
+
+        m_batch->CloseCursor();
+        cursorOpen = false;
     } catch (const boost::thread_interrupted&) {
+        if (cursorOpen) {
+            m_batch->CloseCursor();
+        }
+
         throw;
     } catch (...) {
-        result = DBErrors::CORRUPT;
+        if (cursorOpen) {
+            m_batch->CloseCursor();
+        }
+
+        result = DB_CORRUPT;
     }
 
     return result;
@@ -1068,16 +1036,16 @@ DBErrors WalletBatch::ZapWalletTx(CWallet* pwallet, std::vector<CWalletTx>& vWtx
     // build list of wallet TXs
     std::vector<uint256> vTxHash;
     DBErrors err = FindWalletTx(pwallet, vTxHash, vWtx);
-    if (err != DBErrors::LOAD_OK)
+    if (err != DB_LOAD_OK)
         return err;
 
     // erase each wallet TX
     for (uint256& hash : vTxHash) {
         if (!EraseTx(hash))
-            return DBErrors::CORRUPT;
+            return DB_CORRUPT;
     }
 
-    return DBErrors::LOAD_OK;
+    return DB_LOAD_OK;
 }
 
 void MaybeCompactWalletDB()
@@ -1299,13 +1267,6 @@ bool WalletBatch::EraseDestData(const std::string& address, const std::string& k
     return EraseIC(std::make_pair(std::string("destdata"), std::make_pair(address, key)));
 }
 
-bool WalletBatch::EraseAddressData(const CTxDestination& dest)
-{
-    DataStream prefix;
-    prefix << std::string("destdata") << EncodeDestination(dest);
-    return m_batch->ErasePrefix(prefix);
-}
-
 bool WalletBatch::TxnBegin()
 {
     return m_batch->TxnBegin();
@@ -1313,61 +1274,12 @@ bool WalletBatch::TxnBegin()
 
 bool WalletBatch::TxnCommit()
 {
-    bool res = m_batch->TxnCommit();
-    if (res) {
-        for (const auto& listener : m_txn_listeners) {
-            listener.on_commit();
-        }
-        // txn finished, clear listeners
-        m_txn_listeners.clear();
-    }
-    return res;
+    return m_batch->TxnCommit();
 }
 
 bool WalletBatch::TxnAbort()
 {
-    bool res = m_batch->TxnAbort();
-    if (res) {
-        for (const auto& listener : m_txn_listeners) {
-            listener.on_abort();
-        }
-        // txn finished, clear listeners
-        m_txn_listeners.clear();
-    }
-    return res;
-}
-
-void WalletBatch::RegisterTxnListener(const DbTxnListener& l)
-{
-    assert(m_batch->HasActiveTxn());
-    m_txn_listeners.emplace_back(l);
-}
-
-static bool RunWithinTxn(WalletBatch& batch, std::string_view process_desc, const std::function<bool(WalletBatch&)>& func)
-{
-    if (!batch.TxnBegin()) {
-        LogPrint(BCLog::WALLETDB, "Error: cannot create db txn for %s\n", process_desc);
-        return false;
-    }
-
-    if (!func(batch)) {
-        LogPrint(BCLog::WALLETDB, "Error: %s failed\n", process_desc);
-        batch.TxnAbort();
-        return false;
-    }
-
-    if (!batch.TxnCommit()) {
-        LogPrint(BCLog::WALLETDB, "Error: cannot commit db txn for %s\n", process_desc);
-        return false;
-    }
-
-    return true;
-}
-
-bool RunWithinTxn(wallet::WalletDatabase& database, std::string_view process_desc, const std::function<bool(WalletBatch&)>& func)
-{
-    WalletBatch batch(database);
-    return RunWithinTxn(batch, process_desc, func);
+    return m_batch->TxnAbort();
 }
 
 bool WalletBatch::ReadVersion(int& nVersion)
@@ -1463,19 +1375,3 @@ bool WalletBatch::ReadZSCHSeed(const uint256& hashSeed, std::vector<unsigned cha
 {
     return m_batch->Read(std::make_pair(std::string("dzs"), hashSeed), seed);
 }
-
-std::unique_ptr<WalletDatabase> CreateMockWalletDatabaseBDB()
-{
-    DatabaseOptions options;
-
-#ifdef USE_BDB
-    return std::make_unique<BerkeleyDatabase>(
-        std::make_shared<BerkeleyEnvironment>(),
-        "",
-        options);
-#endif
-
-    return nullptr;
-}
-
-} // namespace wallet

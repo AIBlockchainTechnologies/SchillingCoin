@@ -17,50 +17,44 @@ class CWalletTx;
 class CStakeInput
 {
 protected:
-    explicit CStakeInput(const CBlockIndex* pindexFromIn = nullptr)
-        : pindexFrom(pindexFromIn)
-    {
-    }
-
-    const CBlockIndex* pindexFrom{nullptr};
+    const CBlockIndex* pindexFrom = nullptr;
 
 public:
-    virtual ~CStakeInput() = default;
-
-    virtual const CBlockIndex* GetIndexFrom() const = 0;
+    virtual ~CStakeInput() {}
+    virtual bool InitFromTxIn(const CTxIn& txin) = 0;
+    virtual const CBlockIndex* GetIndexFrom() = 0;
     virtual bool CreateTxIn(CWallet* pwallet, CTxIn& txIn, uint256 hashTxOut = UINT256_ZERO) = 0;
+    virtual bool GetTxFrom(CTransaction& tx) const = 0;
     virtual bool GetTxOutFrom(CTxOut& out) const = 0;
     virtual CAmount GetValue() const = 0;
     virtual bool CreateTxOuts(CWallet* pwallet, std::vector<CTxOut>& vout, CAmount nTotal) = 0;
     virtual CDataStream GetUniqueness() const = 0;
-    virtual bool ContextCheck(int nHeight, uint32_t nTime) const = 0;
+    virtual bool ContextCheck(int nHeight, uint32_t nTime) = 0;
 };
 
 class CSchStake : public CStakeInput
 {
 private:
-    CTxOut outputFrom{};
-    COutPoint outpointFrom{};
+    CTransaction txFrom{CTransaction()};
+    unsigned int nPosition{0};
 
 public:
-    CSchStake() = default;
+    CSchStake() {}
 
-    CSchStake(const CTxOut& output, const COutPoint& outpoint, const CBlockIndex* pindex)
-        : CStakeInput(pindex),
-          outputFrom(output),
-          outpointFrom(outpoint)
-    {
-    }
+    bool InitFromTxIn(const CTxIn& txin);
+    bool SetPrevout(
+        const CTransaction& txPrev,
+        unsigned int n,
+        const CBlockIndex* pindex = nullptr);
 
-    bool SetPrevout(const CTxOut& output, const COutPoint& outpoint, const CBlockIndex* pindex);
-
-    const CBlockIndex* GetIndexFrom() const override;
+    const CBlockIndex* GetIndexFrom() override;
+    bool GetTxFrom(CTransaction& tx) const override;
     bool GetTxOutFrom(CTxOut& out) const override;
     CAmount GetValue() const override;
     CDataStream GetUniqueness() const override;
     bool CreateTxIn(CWallet* pwallet, CTxIn& txIn, uint256 hashTxOut = UINT256_ZERO) override;
     bool CreateTxOuts(CWallet* pwallet, std::vector<CTxOut>& vout, CAmount nTotal) override;
-    bool ContextCheck(int nHeight, uint32_t nTime) const override;
+    bool ContextCheck(int nHeight, uint32_t nTime) override;
 };
 
-#endif // SCHILLINGCOIN_STAKEINPUT_H
+#endif //SCHILLINGCOIN_STAKEINPUT_H

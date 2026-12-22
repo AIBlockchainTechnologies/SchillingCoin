@@ -1,200 +1,382 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
-// Copyright (c) 2009-2026 The Bitcoin Core developers
-// Copyright (c) 2026 The SchillingCoin developers
+// Copyright (c) 2009-2014 The Bitcoin developers
+// Copyright (c) 2016-2019 The PIVX developers
+// Copyright (c) 2018-2020, 2026 The SchillingCoin developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <txmempool.h>
+#include "txmempool.h"
 
-#include <chain.h>
-#include <coins.h>
-#include <common/system.h>
-#include <consensus/consensus.h>
-#include <consensus/tx_verify.h>
-#include <consensus/validation.h>
-#include <evo/deterministicmns.h>
-#include <evo/providertx.h>
-#include <evo/specialtx.h>
-#include <index/addressindex_util.h>
-#include <policy/fees.h>
-#include <policy/policy.h>
-#include <policy/settings.h>
-#include <random.h>
-#include <tinyformat.h>
-#include <util/check.h>
-#include <util/feefrac.h>
-#include <util/log.h>
-#include <util/moneystr.h>
-#include <util/overflow.h>
-#include <util/result.h>
-#include <util/time.h>
-#include <util/trace.h>
-#include <util/translation.h>
-#include <validationinterface.h>
+#include "clientversion.h"
+#include "main.h"
+#include "streams.h"
+#include "util.h"
+#include "util/system.h"
+#include "utilmoneystr.h"
+#include "version.h"
 
-#include <algorithm>
-#include <cmath>
-#include <numeric>
-#include <optional>
-#include <ranges>
-#include <string_view>
-#include <utility>
+#include <boost/circular_buffer.hpp>
 
-TRACEPOINT_SEMAPHORE(mempool, added);
-TRACEPOINT_SEMAPHORE(mempool, removed);
-
-bool TestLockPointValidity(CChain& active_chain, const LockPoints& lp)
+CTxMemPoolEntry::CTxMemPoolEntry() : nFee(0), nTxSize(0), nModSize(0), nTime(0), dPriority(0.0)
 {
-    AssertLockHeld(cs_main);
-    // If there are relative lock times then the maxInputBlock will be set
-    // If there are no relative lock times, the LockPoints don't depend on the chain
-    if (lp.maxInputBlock) {
-        // Check whether active_chain is an extension of the block at which the LockPoints
-        // calculation was valid.  If not LockPoints are no longer valid
-        if (!active_chain.Contains(lp.maxInputBlock)) {
-            return false;
-        }
-    }
-
-    // LockPoints still valid
-    return true;
+    nHeight = MEMPOOL_HEIGHT;
 }
 
-std::vector<CTxMemPoolEntry::CTxMemPoolEntryRef> CTxMemPool::GetChildren(const CTxMemPoolEntry& entry) const
+CTxMemPoolEntry::CTxMemPoolEntry(const CTransaction& _tx, const CAmount& _nFee, int64_t _nTime, double _dPriority, unsigned int _nHeight) : tx(_tx), nFee(_nFee), nTime(_nTime), dPriority(_dPriority), nHeight(_nHeight)
 {
-    std::vector<CTxMemPoolEntry::CTxMemPoolEntryRef> ret;
-    const auto& hash = entry.GetTx().GetHash();
+    nTxSize = ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION);
+
+    nModSize = tx.CalculateModifiedSize(nTxSize);
+}
+
+CTxMemPoolEntry::CTxMemPoolEntry(const CTxMemPoolEntry& other)
+{
+    *this = other;
+}
+
+double
+CTxMemPoolEntry::GetPriority(unsigned int currentHeight) const
+{
+    CAmount nValueIn = tx.GetValueOut() + nFee;
+    double deltaPriority = ((double)(currentHeight - nHeight) * nValueIn) / nModSize;
+    double dResult = dPriority + deltaPriority;
+    return dResult;
+}
+
+/**
+ * Keep track of fee/priority for transactions confirmed within N blocks
+ */
+class CBlockAverage
+{
+private:
+    boost::circular_buffer<CFeeRate> feeSamples;
+    boost::circular_buffer<double> prioritySamples;
+
+    template <typename T>
+    std::vector<T> buf2vec(boost::circular_buffer<T> buf) const
     {
-        LOCK(cs);
-        auto iter = mapNextTx.lower_bound(COutPoint(hash, 0));
-        for (; iter != mapNextTx.end() && iter->first->hash == hash; ++iter) {
-            ret.emplace_back(*(iter->second));
-        }
+        std::vector<T> vec(buf.begin(), buf.end());
+        return vec;
     }
-    std::ranges::sort(ret, CompareIteratorByHash{});
-    auto removed = std::ranges::unique(ret, [](auto& a, auto& b) noexcept { return &a.get() == &b.get(); });
-    ret.erase(removed.begin(), removed.end());
-    return ret;
-}
 
-std::vector<CTxMemPoolEntry::CTxMemPoolEntryRef> CTxMemPool::GetParents(const CTxMemPoolEntry& entry) const
+public:
+    CBlockAverage() : feeSamples(100), prioritySamples(100) {}
+
+    void RecordFee(const CFeeRate& feeRate)
+    {
+        feeSamples.push_back(feeRate);
+    }
+
+    void RecordPriority(double priority)
+    {
+        prioritySamples.push_back(priority);
+    }
+
+    size_t FeeSamples() const { return feeSamples.size(); }
+    size_t GetFeeSamples(std::vector<CFeeRate>& insertInto) const
+    {
+        for (const CFeeRate& f : feeSamples)
+            insertInto.push_back(f);
+        return feeSamples.size();
+    }
+    size_t PrioritySamples() const { return prioritySamples.size(); }
+    size_t GetPrioritySamples(std::vector<double>& insertInto) const
+    {
+        for (double d : prioritySamples)
+            insertInto.push_back(d);
+        return prioritySamples.size();
+    }
+
+    /**
+     * Used as belt-and-suspenders check when reading to detect
+     * file corruption
+     */
+    static bool AreSane(const CFeeRate fee, const CFeeRate& minRelayFee)
+    {
+        if (fee < CFeeRate(0))
+            return false;
+        if (fee.GetFeePerK() > minRelayFee.GetFeePerK() * 10000)
+            return false;
+        return true;
+    }
+    static bool AreSane(const std::vector<CFeeRate>& vecFee, const CFeeRate& minRelayFee)
+    {
+        for (CFeeRate fee : vecFee) {
+            if (!AreSane(fee, minRelayFee))
+                return false;
+        }
+        return true;
+    }
+    static bool AreSane(const double priority)
+    {
+        return priority >= 0;
+    }
+    static bool AreSane(const std::vector<double> vecPriority)
+    {
+        for (double priority : vecPriority) {
+            if (!AreSane(priority))
+                return false;
+        }
+        return true;
+    }
+
+    void Write(CAutoFile& fileout) const
+    {
+        std::vector<CFeeRate> vecFee = buf2vec(feeSamples);
+        fileout << vecFee;
+        std::vector<double> vecPriority = buf2vec(prioritySamples);
+        fileout << vecPriority;
+    }
+
+    void Read(CAutoFile& filein, const CFeeRate& minRelayFee)
+    {
+        std::vector<CFeeRate> vecFee;
+        filein >> vecFee;
+        if (AreSane(vecFee, minRelayFee))
+            feeSamples.insert(feeSamples.end(), vecFee.begin(), vecFee.end());
+        else
+            throw std::runtime_error("Corrupt fee value in estimates file.");
+        std::vector<double> vecPriority;
+        filein >> vecPriority;
+        if (AreSane(vecPriority))
+            prioritySamples.insert(prioritySamples.end(), vecPriority.begin(), vecPriority.end());
+        else
+            throw std::runtime_error("Corrupt priority value in estimates file.");
+        if (feeSamples.size() + prioritySamples.size() > 0)
+            LogPrint(BCLog::ESTIMATEFEE, "Read %d fee samples and %d priority samples\n",
+                feeSamples.size(), prioritySamples.size());
+    }
+};
+
+class CMinerPolicyEstimator
 {
-    LOCK(cs);
-    std::vector<CTxMemPoolEntry::CTxMemPoolEntryRef> ret;
-    std::set<Txid> inputs;
-    for (const auto& txin : entry.GetTx().vin) {
-        inputs.insert(txin.prevout.hash);
-    }
-    for (const auto& hash : inputs) {
-        std::optional<txiter> piter = GetIter(hash);
-        if (piter) {
-            ret.emplace_back(**piter);
-        }
-    }
-    return ret;
-}
+private:
+    /**
+     * Records observed averages transactions that confirmed within one block, two blocks,
+     * three blocks etc.
+     */
+    std::vector<CBlockAverage> history;
+    std::vector<CFeeRate> sortedFeeSamples;
+    std::vector<double> sortedPrioritySamples;
 
-void CTxMemPool::UpdateTransactionsFromBlock(const std::vector<Txid>& vHashesToUpdate)
-{
-    AssertLockHeld(cs);
+    int nBestSeenHeight;
 
-    // Iterate in reverse, so that whenever we are looking at a transaction
-    // we are sure that all in-mempool descendants have already been processed.
-    for (const Txid& hash : vHashesToUpdate | std::views::reverse) {
-        // calculate children from mapNextTx
-        txiter it = mapTx.find(hash);
-        if (it == mapTx.end()) {
-            continue;
+    /**
+     * nBlocksAgo is 0 based, i.e. transactions that confirmed in the highest seen block are
+     * nBlocksAgo == 0, transactions in the block before that are nBlocksAgo == 1 etc.
+     */
+    void seenTxConfirm(const CFeeRate& feeRate, const CFeeRate& minRelayFee, double dPriority, int nBlocksAgo)
+    {
+        // Last entry records "everything else".
+        int nBlocksTruncated = std::min(nBlocksAgo, (int)history.size() - 1);
+        assert(nBlocksTruncated >= 0);
+
+        // We need to guess why the transaction was included in a block-- either
+        // because it is high-priority or because it has sufficient fees.
+        bool sufficientFee = (feeRate > minRelayFee);
+        bool sufficientPriority = AllowFree(dPriority);
+        const char* assignedTo = "unassigned";
+        if (sufficientFee && !sufficientPriority && CBlockAverage::AreSane(feeRate, minRelayFee)) {
+            history[nBlocksTruncated].RecordFee(feeRate);
+            assignedTo = "fee";
+        } else if (sufficientPriority && !sufficientFee && CBlockAverage::AreSane(dPriority)) {
+            history[nBlocksTruncated].RecordPriority(dPriority);
+            assignedTo = "priority";
+        } else {
+            // Neither or both fee and priority sufficient to get confirmed:
+            // don't know why they got confirmed.
         }
-        auto iter = mapNextTx.lower_bound(COutPoint(hash, 0));
-        {
-            for (; iter != mapNextTx.end() && iter->first->hash == hash; ++iter) {
-                txiter childIter = iter->second;
-                assert(childIter != mapTx.end());
-                // Add dependencies that are discovered between transactions in the
-                // block and transactions that were in the mempool to txgraph.
-                m_txgraph->AddDependency(/*parent=*/*it, /*child=*/*childIter);
+        LogPrint(BCLog::ESTIMATEFEE, "Seen TX confirm: %s : %s fee/%g priority, took %d blocks\n",
+            assignedTo, feeRate.ToString(), dPriority, nBlocksAgo);
+    }
+
+public:
+    CMinerPolicyEstimator(int nEntries) : nBestSeenHeight(0)
+    {
+        history.resize(nEntries);
+    }
+
+    void seenBlock(const std::vector<CTxMemPoolEntry>& entries, int nBlockHeight, const CFeeRate minRelayFee)
+    {
+        if (nBlockHeight <= nBestSeenHeight) {
+            // Ignore side chains and re-orgs; assuming they are random
+            // they don't affect the estimate.
+            // And if an attacker can re-org the chain at will, then
+            // you've got much bigger problems than "attacker can influence
+            // transaction fees."
+            return;
+        }
+        nBestSeenHeight = nBlockHeight;
+
+        // Fill up the history buckets based on how long transactions took
+        // to confirm.
+        std::vector<std::vector<const CTxMemPoolEntry*> > entriesByConfirmations;
+        entriesByConfirmations.resize(history.size());
+        for (const CTxMemPoolEntry& entry : entries) {
+            // How many blocks did it take for miners to include this transaction?
+            int delta = nBlockHeight - entry.GetHeight();
+            if (delta <= 0) {
+                // Re-org made us lose height, this should only happen if we happen
+                // to re-org on a difficulty transition point: very rare!
+                continue;
+            }
+            if ((delta - 1) >= (int)history.size())
+                delta = history.size(); // Last bucket is catch-all
+            entriesByConfirmations.at(delta - 1).push_back(&entry);
+        }
+        for (size_t i = 0; i < entriesByConfirmations.size(); i++) {
+            std::vector<const CTxMemPoolEntry*>& e = entriesByConfirmations.at(i);
+            // Insert at most 10 random entries per bucket, otherwise a single block
+            // can dominate an estimate:
+            if (e.size() > 10) {
+                std::random_shuffle(e.begin(), e.end());
+                e.resize(10);
+            }
+            for (const CTxMemPoolEntry* entry : e) {
+                // Fees are stored and reported as BTC-per-kb:
+                CFeeRate feeRate(entry->GetFee(), entry->GetTxSize());
+                double dPriority = entry->GetPriority(entry->GetHeight()); // Want priority when it went IN
+                seenTxConfirm(feeRate, minRelayFee, dPriority, i);
             }
         }
-    }
 
-    auto txs_to_remove = m_txgraph->Trim(); // Enforce cluster size limits.
-    for (auto txptr : txs_to_remove) {
-        const CTxMemPoolEntry& entry = *(static_cast<const CTxMemPoolEntry*>(txptr));
-        removeUnchecked(mapTx.iterator_to(entry), MemPoolRemovalReason::SIZELIMIT);
-    }
-}
+        //After new samples are added, we have to clear the sorted lists,
+        //so they'll be resorted the next time someone asks for an estimate
+        sortedFeeSamples.clear();
+        sortedPrioritySamples.clear();
 
-bool CTxMemPool::HasDescendants(const Txid& txid) const
-{
-    LOCK(cs);
-    auto entry = GetEntry(txid);
-    if (!entry) return false;
-    return m_txgraph->GetDescendants(*entry, TxGraph::Level::MAIN).size() > 1;
-}
-
-CTxMemPool::setEntries CTxMemPool::CalculateMemPoolAncestors(const CTxMemPoolEntry &entry) const
-{
-    auto ancestors = m_txgraph->GetAncestors(entry, TxGraph::Level::MAIN);
-    setEntries ret;
-    if (ancestors.size() > 0) {
-        for (auto ancestor : ancestors) {
-            if (ancestor != &entry) {
-                ret.insert(mapTx.iterator_to(static_cast<const CTxMemPoolEntry&>(*ancestor)));
-            }
-        }
-        return ret;
-    }
-
-    // If we didn't get anything back, the transaction is not in the graph.
-    // Find each parent and call GetAncestors on each.
-    setEntries staged_parents;
-    const CTransaction &tx = entry.GetTx();
-
-    // Get parents of this transaction that are in the mempool
-    for (unsigned int i = 0; i < tx.vin.size(); i++) {
-        std::optional<txiter> piter = GetIter(tx.vin[i].prevout.hash);
-        if (piter) {
-            staged_parents.insert(*piter);
+        for (size_t i = 0; i < history.size(); i++) {
+            if (history[i].FeeSamples() + history[i].PrioritySamples() > 0)
+                LogPrint(BCLog::ESTIMATEFEE, "estimates: for confirming within %d blocks based on %d/%d samples, fee=%s, prio=%g\n",
+                    i,
+                    history[i].FeeSamples(), history[i].PrioritySamples(),
+                    estimateFee(i + 1).ToString(), estimatePriority(i + 1));
         }
     }
 
-    for (const auto& parent : staged_parents) {
-        auto parent_ancestors = m_txgraph->GetAncestors(*parent, TxGraph::Level::MAIN);
-        for (auto ancestor : parent_ancestors) {
-            ret.insert(mapTx.iterator_to(static_cast<const CTxMemPoolEntry&>(*ancestor)));
+    /**
+     * Can return CFeeRate(0) if we don't have any data for that many blocks back. nBlocksToConfirm is 1 based.
+     */
+    CFeeRate estimateFee(int nBlocksToConfirm)
+    {
+        nBlocksToConfirm--;
+
+        if (nBlocksToConfirm < 0 || nBlocksToConfirm >= (int)history.size())
+            return CFeeRate(0);
+
+        if (sortedFeeSamples.size() == 0) {
+            for (size_t i = 0; i < history.size(); i++)
+                history.at(i).GetFeeSamples(sortedFeeSamples);
+            std::sort(sortedFeeSamples.begin(), sortedFeeSamples.end(),
+                std::greater<CFeeRate>());
+        }
+        if (sortedFeeSamples.size() < 11) {
+            // Eleven is Gavin's Favorite Number
+            // ... but we also take a maximum of 10 samples per block so eleven means
+            // we're getting samples from at least two different blocks
+            return CFeeRate(0);
+        }
+
+        int nBucketSize = history.at(nBlocksToConfirm).FeeSamples();
+
+        // Estimates should not increase as number of confirmations goes up,
+        // but the estimates are noisy because confirmations happen discretely
+        // in blocks. To smooth out the estimates, use all samples in the history
+        // and use the nth highest where n is (number of samples in previous bucket +
+        // half the samples in nBlocksToConfirm bucket):
+        size_t nPrevSize = 0;
+        for (int i = 0; i < nBlocksToConfirm; i++)
+            nPrevSize += history.at(i).FeeSamples();
+        size_t index = std::min(nPrevSize + nBucketSize / 2, sortedFeeSamples.size() - 1);
+        return sortedFeeSamples[index];
+    }
+    double estimatePriority(int nBlocksToConfirm)
+    {
+        nBlocksToConfirm--;
+
+        if (nBlocksToConfirm < 0 || nBlocksToConfirm >= (int)history.size())
+            return -1;
+
+        if (sortedPrioritySamples.size() == 0) {
+            for (size_t i = 0; i < history.size(); i++)
+                history.at(i).GetPrioritySamples(sortedPrioritySamples);
+            std::sort(sortedPrioritySamples.begin(), sortedPrioritySamples.end(),
+                std::greater<double>());
+        }
+        if (sortedPrioritySamples.size() < 11)
+            return -1.0;
+
+        int nBucketSize = history.at(nBlocksToConfirm).PrioritySamples();
+
+        // Estimates should not increase as number of confirmations needed goes up,
+        // but the estimates are noisy because confirmations happen discretely
+        // in blocks. To smooth out the estimates, use all samples in the history
+        // and use the nth highest where n is (number of samples in previous buckets +
+        // half the samples in nBlocksToConfirm bucket).
+        size_t nPrevSize = 0;
+        for (int i = 0; i < nBlocksToConfirm; i++)
+            nPrevSize += history.at(i).PrioritySamples();
+        size_t index = std::min(nPrevSize + nBucketSize / 2, sortedPrioritySamples.size() - 1);
+        return sortedPrioritySamples[index];
+    }
+
+    void Write(CAutoFile& fileout) const
+    {
+        fileout << nBestSeenHeight;
+        fileout << history.size();
+        for (const CBlockAverage& entry : history) {
+            entry.Write(fileout);
         }
     }
 
-    return ret;
-}
+    void Read(CAutoFile& filein, const CFeeRate& minRelayFee)
+    {
+        int nFileBestSeenHeight;
+        filein >> nFileBestSeenHeight;
+        size_t numEntries;
+        filein >> numEntries;
+        if (numEntries <= 0 || numEntries > 10000)
+            throw std::runtime_error("Corrupt estimates file. Must have between 1 and 10k entries.");
 
-static CTxMemPool::Options&& Flatten(CTxMemPool::Options&& opts, bilingual_str& error)
-{
-    opts.check_ratio = std::clamp<int>(opts.check_ratio, 0, 1'000'000);
-    int64_t cluster_limit_bytes = opts.limits.cluster_size_vbytes * 40;
-    if (opts.max_size_bytes < 0 || (opts.max_size_bytes > 0 && opts.max_size_bytes < cluster_limit_bytes)) {
-        error = strprintf(_("-maxmempool must be at least %d MB"), std::ceil(cluster_limit_bytes / 1'000'000.0));
+        std::vector<CBlockAverage> fileHistory;
+
+        for (size_t i = 0; i < numEntries; i++) {
+            CBlockAverage entry;
+            entry.Read(filein, minRelayFee);
+            fileHistory.push_back(entry);
+        }
+
+        // Now that we've processed the entire fee estimate data file and not
+        // thrown any errors, we can copy it to our history
+        nBestSeenHeight = nFileBestSeenHeight;
+        history = fileHistory;
+        assert(history.size() > 0);
     }
-    return std::move(opts);
-}
+};
 
-CTxMemPool::CTxMemPool(Options opts, bilingual_str& error)
-    : m_opts{Flatten(std::move(opts), error)},
-      m_dmnman{*Assert(m_opts.dmnman)}
+
+CTxMemPool::CTxMemPool(const CFeeRate& _minRelayFee) : nTransactionsUpdated(0),
+                                                       minRelayFee(_minRelayFee)
 {
-    m_txgraph = MakeTxGraph(
-        /*max_cluster_count=*/m_opts.limits.cluster_count,
-        /*max_cluster_size=*/m_opts.limits.cluster_size_vbytes * WITNESS_SCALE_FACTOR,
-        /*acceptable_cost=*/ACCEPTABLE_COST,
-        /*fallback_order=*/[&](const TxGraph::Ref& a, const TxGraph::Ref& b) noexcept {
-            const Txid& txid_a = static_cast<const CTxMemPoolEntry&>(a).GetTx().GetHash();
-            const Txid& txid_b = static_cast<const CTxMemPoolEntry&>(b).GetTx().GetHash();
-            return txid_a <=> txid_b;
-        });
+    // Sanity checks off by default for performance, because otherwise
+    // accepting transactions becomes O(N^2) where N is the number
+    // of transactions in the pool
+    fSanityCheck = false;
+
+    // 25 blocks is a compromise between using a lot of disk/memory and
+    // trying to give accurate estimates to people who might be willing
+    // to wait a day or two to save a fraction of a penny in fees.
+    // Confirmation times for very-low-fee transactions that take more
+    // than an hour or three to confirm are highly variable.
+    minerPolicyEstimator = new CMinerPolicyEstimator(25);
 }
 
-bool CTxMemPool::isSpent(const COutPoint& outpoint) const
+CTxMemPool::~CTxMemPool()
+{
+    delete minerPolicyEstimator;
+}
+
+bool CTxMemPool::isSpent(const COutPoint& outpoint)
 {
     LOCK(cs);
     return mapNextTx.count(outpoint);
@@ -202,1232 +384,418 @@ bool CTxMemPool::isSpent(const COutPoint& outpoint) const
 
 unsigned int CTxMemPool::GetTransactionsUpdated() const
 {
+    LOCK(cs);
     return nTransactionsUpdated;
 }
 
 void CTxMemPool::AddTransactionsUpdated(unsigned int n)
 {
+    LOCK(cs);
     nTransactionsUpdated += n;
 }
 
-void CTxMemPool::Apply(ChangeSet* changeset)
+
+bool CTxMemPool::addUnchecked(const uint256& hash, const CTxMemPoolEntry& entry)
 {
-    AssertLockHeld(cs);
-    m_txgraph->CommitStaging();
-
-    RemoveStaged(changeset->m_to_remove, MemPoolRemovalReason::REPLACED);
-
-    for (size_t i=0; i<changeset->m_entry_vec.size(); ++i) {
-        auto tx_entry = changeset->m_entry_vec[i];
-        // First splice this entry into mapTx.
-        auto node_handle = changeset->m_to_add.extract(tx_entry);
-        auto result = mapTx.insert(std::move(node_handle));
-
-        Assume(result.inserted);
-        txiter it = result.position;
-
-        addNewTransaction(it);
-    }
-    if (!m_txgraph->DoWork(/*max_cost=*/POST_CHANGE_COST)) {
-        LogDebug(BCLog::MEMPOOL, "Mempool in non-optimal ordering after addition(s).");
-    }
-}
-
-void CTxMemPool::addNewTransaction(CTxMemPool::txiter newit)
-{
-    const CTxMemPoolEntry& entry = *newit;
-
-    // Update cachedInnerUsage to include contained transaction's usage.
-    // (When we update the entry for in-mempool parents, memory usage will be
-    // further updated.)
-    cachedInnerUsage += entry.DynamicMemoryUsage();
-
-    const CTransaction& tx = newit->GetTx();
-    for (unsigned int i = 0; i < tx.vin.size(); i++) {
-        mapNextTx.insert(std::make_pair(&tx.vin[i].prevout, newit));
-    }
-    // Don't bother worrying about child transactions of this one.
-    // Normal case of a new transaction arriving is that there can't be any
-    // children, because such children would be orphans.
-    // An exception to that is if a transaction enters that used to be in a block.
-    // In that case, our disconnect block logic will call UpdateTransactionsFromBlock
-    // to clean up the mess we're leaving here.
-
-    nTransactionsUpdated++;
-    totalTxSize += entry.GetTxSize();
-    m_total_fee += entry.GetFee();
-
-    txns_randomized.emplace_back(tx.GetWitnessHash(), newit);
-    newit->idx_randomized = txns_randomized.size() - 1;
-
-    TRACEPOINT(mempool, added,
-        entry.GetTx().GetHash().data(),
-        entry.GetTxSize(),
-        entry.GetFee()
-    );
-
-    addUncheckedProTx(newit, tx);
-}
-
-void CTxMemPool::addAddressIndex(const CTxMemPoolEntry& entry, const CCoinsViewCache& view)
-{
-    if (!m_address_index_enabled) return;
-
+    // Add to memory pool without checking anything.
+    // Used by main.cpp AcceptToMemoryPool(), which DOES do
+    // all the appropriate checks.
     LOCK(cs);
-    const CTransaction& tx = entry.GetTx();
-    std::vector<CMempoolAddressDeltaKey> inserted;
-
-    const uint256 txhash = tx.GetHash().ToUint256();
-    for (unsigned int j = 0; j < tx.vin.size(); j++) {
-        const CTxIn input = tx.vin[j];
-        const Coin& coin = view.AccessCoin(input.prevout);
-        const CTxOut &prevout = coin.out;
-
-        AddressType address_type{AddressType::UNKNOWN};
-        uint160 address_bytes;
-
-        if (!AddressBytesFromScript(prevout.scriptPubKey, address_type, address_bytes)) {
-            continue;
-        }
-
-        CMempoolAddressDeltaKey key(address_type, address_bytes, txhash, j, /* tx_spent */ true);
-        CMempoolAddressDelta delta(entry.GetTime(), prevout.nValue * -1, input.prevout.hash.ToUint256(), input.prevout.n);
-        mapAddress.insert(std::make_pair(key, delta));
-        inserted.push_back(key);
-    }
-
-    for (unsigned int k = 0; k < tx.vout.size(); k++) {
-        const CTxOut &out = tx.vout[k];
-
-        AddressType address_type{AddressType::UNKNOWN};
-        uint160 address_bytes;
-
-        if (!AddressBytesFromScript(out.scriptPubKey, address_type, address_bytes)) {
-            continue;
-        }
-
-        CMempoolAddressDeltaKey key(address_type, address_bytes, txhash, k, /* tx_spent */ false);
-        mapAddress.insert(std::make_pair(key, CMempoolAddressDelta(entry.GetTime(), out.nValue)));
-        inserted.push_back(key);
-    }
-
-    mapAddressInserted.insert(std::make_pair(txhash, inserted));
-}
-
-void CTxMemPool::getAddressIndex(const std::vector<CMempoolAddressDeltaKey>& addresses,
-                                 std::vector<CMempoolAddressDeltaEntry>& results) const
-{
-    LOCK(cs);
-    for (const auto& address : addresses) {
-        auto ait = mapAddress.lower_bound(address);
-        while (ait != mapAddress.end() && (*ait).first.m_address_bytes == address.m_address_bytes
-               && (*ait).first.m_address_type == address.m_address_type) {
-            results.emplace_back(*ait);
-            ait++;
-        }
-    }
-}
-
-void CTxMemPool::removeAddressIndex(const uint256 txhash)
-{
-    LOCK(cs);
-    if (auto it = mapAddressInserted.find(txhash); it != mapAddressInserted.end()) {
-        for (const auto& key : (*it).second) {
-            mapAddress.erase(key);
-        }
-        mapAddressInserted.erase(it);
-    }
-}
-
-void CTxMemPool::addSpentIndex(const CTxMemPoolEntry& entry, const CCoinsViewCache& view)
-{
-    if (!m_spent_index_enabled) return;
-
-    LOCK(cs);
-
-    const CTransaction& tx = entry.GetTx();
-    std::vector<CSpentIndexKey> inserted;
-
-    const uint256 txhash = tx.GetHash().ToUint256();
-    for (unsigned int j = 0; j < tx.vin.size(); j++) {
-        const CTxIn input = tx.vin[j];
-        const Coin& coin = view.AccessCoin(input.prevout);
-        const CTxOut &prevout = coin.out;
-
-        AddressType address_type{AddressType::UNKNOWN};
-        uint160 address_bytes;
-
-        if (!AddressBytesFromScript(prevout.scriptPubKey, address_type, address_bytes)) {
-            continue;
-        }
-
-        CSpentIndexKey key = CSpentIndexKey(input.prevout.hash.ToUint256(), input.prevout.n);
-        CSpentIndexValue value = CSpentIndexValue(txhash, j, -1, prevout.nValue, address_type, address_bytes);
-
-        mapSpent.insert(std::make_pair(key, value));
-        inserted.push_back(key);
-    }
-
-    mapSpentInserted.insert(make_pair(txhash, inserted));
-}
-
-bool CTxMemPool::getSpentIndex(const CSpentIndexKey& key, CSpentIndexValue& value) const
-{
-    LOCK(cs);
-    if (auto it = mapSpent.find(key); it != mapSpent.end()) {
-        value = it->second;
-        return true;
-    }
-    return false;
-}
-
-void CTxMemPool::removeSpentIndex(const uint256 txhash)
-{
-    LOCK(cs);
-    if (auto it = mapSpentInserted.find(txhash); it != mapSpentInserted.end()) {
-        for (const auto& key : (*it).second) {
-            mapSpent.erase(key);
-        }
-        mapSpentInserted.erase(it);
-    }
-}
-
-void CTxMemPool::addUncheckedProTx(indexed_transaction_set::iterator& newit, const CTransaction& tx)
-{
-    AssertLockHeld(cs);
-
-    const Txid& txid{tx.GetHash()};
-    const uint256& tx_hash{txid.ToUint256()};
-
-    if (tx.nType == TRANSACTION_PROVIDER_REGISTER) {
-        auto proTx = *Assert(GetTxPayload<CProRegTx>(tx));
-        if (!proTx.collateralOutpoint.hash.IsNull()) {
-            mapProTxRefs.emplace(tx_hash, proTx.collateralOutpoint.hash.ToUint256());
-        }
-        for (const auto& entry : proTx.netInfo->GetEntries()) {
-            mapProTxAddresses.emplace(entry, tx_hash);
-        }
-        if (proTx.IsShared()) {
-            // A shared registration has a null keyIDOwner. Its share-owner keys
-            // occupy the owner-key conflict namespace instead.
-            for (const auto& share : proTx.shares) {
-                mapProTxPubKeyIDs.emplace(share.keyIDOwner, tx_hash);
-            }
-        } else {
-            mapProTxPubKeyIDs.emplace(proTx.keyIDOwner, tx_hash);
-        }
-        mapProTxBlsPubKeyHashes.emplace(proTx.pubKeyOperator.GetHash(), tx_hash);
-        if (!proTx.collateralOutpoint.hash.IsNull()) {
-            mapProTxCollaterals.emplace(proTx.collateralOutpoint, tx_hash);
-        } else {
-            mapProTxCollaterals.emplace(COutPoint(txid, proTx.collateralOutpoint.n), tx_hash);
-        }
-    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SERVICE) {
-        auto proTx = *Assert(GetTxPayload<CProUpServTx>(tx));
-        mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
-        // Without a masternode to take the key from, any registrar update evicts it.
-        if (auto dmn = m_dmnman.GetListAtChainTip().GetMN(proTx.proTxHash)) {
-            newit->validForProTxKey = ::SerializeHash(dmn->pdmnState->pubKeyOperator);
-        }
-        for (const auto& entry : proTx.netInfo->GetEntries()) {
-            mapProTxAddresses.emplace(entry, tx_hash);
-        }
-    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_REGISTRAR) {
-        auto proTx = *Assert(GetTxPayload<CProUpRegTx>(tx));
-        mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
-        mapProTxBlsPubKeyHashes.emplace(proTx.pubKeyOperator.GetHash(), tx_hash);
-        auto dmn = Assert(m_dmnman.GetListAtChainTip().GetMN(proTx.proTxHash));
-        newit->validForProTxKey = ::SerializeHash(dmn->pdmnState->pubKeyOperator);
-        if (dmn->pdmnState->pubKeyOperator != proTx.pubKeyOperator) {
-            newit->isKeyChangeProTx = true;
-        }
-    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_REVOKE) {
-        auto proTx = *Assert(GetTxPayload<CProUpRevTx>(tx));
-        mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
-        auto dmn = Assert(m_dmnman.GetListAtChainTip().GetMN(proTx.proTxHash));
-        newit->validForProTxKey = ::SerializeHash(dmn->pdmnState->pubKeyOperator);
-        if (dmn->pdmnState->pubKeyOperator.Get() != CBLSPublicKey()) {
-            newit->isKeyChangeProTx = true;
-        }
-    } else if (tx.nType == TRANSACTION_PROVIDER_DISSOLVE) {
-        // Tracking the dissolution as a reference lets block connection evict
-        // pending updates and competing dissolutions for this masternode.
-        auto proTx = *Assert(GetTxPayload<CProDisTx>(tx));
-        mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
-    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SHARE) {
-        auto proTx = *Assert(GetTxPayload<CProUpShareTx>(tx));
-        mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
-    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SHARED_REGISTRAR) {
-        auto proTx = *Assert(GetTxPayload<CProUpSharedRegTx>(tx));
-        mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
-        mapProTxBlsPubKeyHashes.emplace(proTx.pubKeyOperator.GetHash(), tx_hash);
-        auto dmn = Assert(m_dmnman.GetListAtChainTip().GetMN(proTx.proTxHash));
-        if (dmn->pdmnState->pubKeyOperator != proTx.pubKeyOperator) {
-            newit->isKeyChangeProTx = true;
-        }
-    }
-}
-
-void CTxMemPool::removeUncheckedProTx(const CTransaction& tx)
-{
-    AssertLockHeld(cs);
-    auto eraseProTxRef = [&](const uint256& proTxHash, const uint256& txHash) {
-        auto its = mapProTxRefs.equal_range(proTxHash);
-        for (auto it = its.first; it != its.second;) {
-            if (it->second == txHash) {
-                it = mapProTxRefs.erase(it);
-            } else {
-                ++it;
-            }
-        }
-    };
-
-    const Txid& txid{tx.GetHash()};
-    const uint256& tx_hash{txid.ToUint256()};
-    if (tx.nType == TRANSACTION_PROVIDER_REGISTER) {
-        auto proTx = *Assert(GetTxPayload<CProRegTx>(tx));
-        if (!proTx.collateralOutpoint.IsNull()) {
-            eraseProTxRef(tx_hash, proTx.collateralOutpoint.hash.ToUint256());
-        }
-        for (const auto& entry : proTx.netInfo->GetEntries()) {
-            mapProTxAddresses.erase(entry);
-        }
-        if (proTx.IsShared()) {
-            for (const auto& share : proTx.shares) {
-                mapProTxPubKeyIDs.erase(share.keyIDOwner);
-            }
-        } else {
-            mapProTxPubKeyIDs.erase(proTx.keyIDOwner);
-        }
-        mapProTxBlsPubKeyHashes.erase(proTx.pubKeyOperator.GetHash());
-        mapProTxCollaterals.erase(proTx.collateralOutpoint);
-        mapProTxCollaterals.erase(COutPoint(txid, proTx.collateralOutpoint.n));
-    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SERVICE) {
-        auto proTx = *Assert(GetTxPayload<CProUpServTx>(tx));
-        eraseProTxRef(proTx.proTxHash, tx_hash);
-        for (const auto& entry : proTx.netInfo->GetEntries()) {
-            mapProTxAddresses.erase(entry);
-        }
-    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_REGISTRAR) {
-        auto proTx = *Assert(GetTxPayload<CProUpRegTx>(tx));
-        eraseProTxRef(proTx.proTxHash, tx_hash);
-        mapProTxBlsPubKeyHashes.erase(proTx.pubKeyOperator.GetHash());
-    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_REVOKE) {
-        auto proTx = *Assert(GetTxPayload<CProUpRevTx>(tx));
-        eraseProTxRef(proTx.proTxHash, tx_hash);
-    } else if (tx.nType == TRANSACTION_PROVIDER_DISSOLVE) {
-        auto proTx = *Assert(GetTxPayload<CProDisTx>(tx));
-        eraseProTxRef(proTx.proTxHash, tx_hash);
-    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SHARE) {
-        auto proTx = *Assert(GetTxPayload<CProUpShareTx>(tx));
-        eraseProTxRef(proTx.proTxHash, tx_hash);
-    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SHARED_REGISTRAR) {
-        auto proTx = *Assert(GetTxPayload<CProUpSharedRegTx>(tx));
-        eraseProTxRef(proTx.proTxHash, tx_hash);
-        mapProTxBlsPubKeyHashes.erase(proTx.pubKeyOperator.GetHash());
-    }
-}
-
-void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason)
-{
-    // We increment mempool sequence value no matter removal reason
-    // even if not directly reported below.
-    uint64_t mempool_sequence = GetAndIncrementSequence();
-
-    if (reason != MemPoolRemovalReason::BLOCK && m_opts.signals) {
-        // Notify clients that a transaction has been removed from the mempool
-        // for any reason except being included in a block. Clients interested
-        // in transactions included in blocks can subscribe to the BlockConnected
-        // notification.
-        m_opts.signals->TransactionRemovedFromMempool(it->GetSharedTx(), reason, mempool_sequence);
-    }
-    TRACEPOINT(mempool, removed,
-        it->GetTx().GetHash().data(),
-        RemovalReasonToString(reason).c_str(),
-        it->GetTxSize(),
-        it->GetFee(),
-        std::chrono::duration_cast<std::chrono::duration<std::uint64_t>>(it->GetTime()).count()
-    );
-
-    for (const CTxIn& txin : it->GetTx().vin)
-        mapNextTx.erase(txin.prevout);
-
-    RemoveUnbroadcastTx(it->GetTx().GetHash(), true /* add logging because unchecked */);
-
-    if (txns_randomized.size() > 1) {
-        // Remove entry from txns_randomized by replacing it with the back and deleting the back.
-        txns_randomized[it->idx_randomized] = std::move(txns_randomized.back());
-        txns_randomized[it->idx_randomized].second->idx_randomized = it->idx_randomized;
-        txns_randomized.pop_back();
-        if (txns_randomized.size() * 2 < txns_randomized.capacity()) {
-            txns_randomized.shrink_to_fit();
-        }
-    } else {
-        txns_randomized.clear();
-    }
-
-    const uint256& hash = it->GetTx().GetHash().ToUint256();
-
-    removeUncheckedProTx(it->GetTx());
-
-    totalTxSize -= it->GetTxSize();
-    m_total_fee -= it->GetFee();
-    cachedInnerUsage -= it->DynamicMemoryUsage();
-    mapTx.erase(it);
-    nTransactionsUpdated++;
-
-    if (m_opts.estimator) {
-        m_opts.estimator->removeTx(hash, false);
-    }
-    removeAddressIndex(hash);
-    removeSpentIndex(hash);
-}
-
-// Calculates descendants of given entry and adds to setDescendants.
-void CTxMemPool::CalculateDescendants(txiter entryit, setEntries& setDescendants) const
-{
-    (void)CalculateDescendants(*entryit, setDescendants);
-    return;
-}
-
-CTxMemPool::txiter CTxMemPool::CalculateDescendants(const CTxMemPoolEntry& entry, setEntries& setDescendants) const
-{
-    for (auto tx : m_txgraph->GetDescendants(entry, TxGraph::Level::MAIN)) {
-        setDescendants.insert(mapTx.iterator_to(static_cast<const CTxMemPoolEntry&>(*tx)));
-    }
-    return mapTx.iterator_to(entry);
-}
-
-void CTxMemPool::removeRecursive(CTxMemPool::txiter to_remove, MemPoolRemovalReason reason)
-{
-    AssertLockHeld(cs);
-    Assume(!m_have_changeset);
-    auto descendants = m_txgraph->GetDescendants(*to_remove, TxGraph::Level::MAIN);
-    for (auto tx: descendants) {
-        removeUnchecked(mapTx.iterator_to(static_cast<const CTxMemPoolEntry&>(*tx)), reason);
-    }
-}
-
-void CTxMemPool::removeRecursive(const CTransaction &origTx, MemPoolRemovalReason reason)
-{
-    // Remove transaction from memory pool
-    AssertLockHeld(cs);
-    Assume(!m_have_changeset);
-    txiter origit = mapTx.find(origTx.GetHash());
-    if (origit != mapTx.end()) {
-        removeRecursive(origit, reason);
-    } else {
-        // When recursively removing but origTx isn't in the mempool
-        // be sure to remove any descendants that are in the pool. This can
-        // happen during chain re-orgs if origTx isn't re-accepted into
-        // the mempool for any reason.
-        auto iter = mapNextTx.lower_bound(COutPoint(origTx.GetHash(), 0));
-        std::vector<const TxGraph::Ref*> to_remove;
-        while (iter != mapNextTx.end() && iter->first->hash == origTx.GetHash()) {
-            to_remove.emplace_back(&*(iter->second));
-            ++iter;
-        }
-        auto all_removes = m_txgraph->GetDescendantsUnion(to_remove, TxGraph::Level::MAIN);
-        for (auto ref : all_removes) {
-            auto tx = mapTx.iterator_to(static_cast<const CTxMemPoolEntry&>(*ref));
-            removeUnchecked(tx, reason);
-        }
-    }
-}
-
-void CTxMemPool::removeForReorg(CChain& chain, std::function<bool(txiter)> check_final_and_mature)
-{
-    // Remove transactions spending a coinbase which are now immature and no-longer-final transactions
-    AssertLockHeld(cs);
-    AssertLockHeld(::cs_main);
-    Assume(!m_have_changeset);
-
-    std::vector<const TxGraph::Ref*> to_remove;
-    for (txiter it = mapTx.begin(); it != mapTx.end(); it++) {
-        if (check_final_and_mature(it)) {
-            to_remove.emplace_back(&*it);
-        }
-    }
-
-    auto all_to_remove = m_txgraph->GetDescendantsUnion(to_remove, TxGraph::Level::MAIN);
-
-    for (auto ref : all_to_remove) {
-        auto it = mapTx.iterator_to(static_cast<const CTxMemPoolEntry&>(*ref));
-        removeUnchecked(it, MemPoolRemovalReason::REORG);
-    }
-    for (indexed_transaction_set::const_iterator it = mapTx.begin(); it != mapTx.end(); it++) {
-        assert(TestLockPointValidity(chain, it->GetLockPoints()));
-    }
-    if (!m_txgraph->DoWork(/*max_cost=*/POST_CHANGE_COST)) {
-        LogDebug(BCLog::MEMPOOL, "Mempool in non-optimal ordering after reorg.");
-    }
-}
-
-void CTxMemPool::removeConflicts(const CTransaction &tx)
-{
-    // Remove transactions which depend on inputs of tx, recursively
-    AssertLockHeld(cs);
-    for (const CTxIn &txin : tx.vin) {
-        auto it = mapNextTx.find(txin.prevout);
-        if (it != mapNextTx.end()) {
-            const CTransaction &txConflict = it->second->GetTx();
-            if (Assume(txConflict.GetHash() != tx.GetHash()))
-            {
-                ClearPrioritisation(txConflict.GetHash());
-                removeRecursive(it->second, MemPoolRemovalReason::CONFLICT);
-            }
-        }
-    }
-}
-
-std::vector<RemovedMempoolTransactionInfo> CTxMemPool::removeForBlock(const std::vector<CTransactionRef>& vtx)
-{
-    // Remove confirmed txs and conflicts when a new block is connected, updating the fee logic
-    AssertLockHeld(cs);
-    Assume(!m_have_changeset);
-    std::vector<RemovedMempoolTransactionInfo> txs_removed_for_block;
-    if (mapTx.size() || mapNextTx.size() || mapDeltas.size()) {
-        txs_removed_for_block.reserve(vtx.size());
-        for (const auto& tx : vtx) {
-            txiter it = mapTx.find(tx->GetHash());
-            if (it != mapTx.end()) {
-                txs_removed_for_block.emplace_back(*it);
-                removeUnchecked(it, MemPoolRemovalReason::BLOCK);
-            }
-            removeConflicts(*tx);
-            ClearPrioritisation(tx->GetHash());
-        }
-    }
-    lastRollingFeeUpdate = GetTime();
-    blockSinceLastRollingFeeBump = true;
-    if (!m_txgraph->DoWork(/*max_cost=*/POST_CHANGE_COST)) {
-        LogDebug(BCLog::MEMPOOL, "Mempool in non-optimal ordering after block.");
-    }
-    return txs_removed_for_block;
-}
-
-void CTxMemPool::check(const CCoinsViewCache& active_coins_tip, int64_t spendheight, const Consensus::Params& consensus_params) const
-{
-    if (m_opts.check_ratio == 0) return;
-
-    if (FastRandomContext().randrange(m_opts.check_ratio) >= 1) return;
-
-    AssertLockHeld(::cs_main);
-    LOCK(cs);
-    LogDebug(BCLog::MEMPOOL, "Checking mempool with %u transactions and %u inputs\n", (unsigned int)mapTx.size(), (unsigned int)mapNextTx.size());
-
-    uint64_t checkTotal = 0;
-    CAmount check_total_fee{0};
-    CAmount check_total_modified_fee{0};
-    int64_t check_total_adjusted_weight{0};
-    uint64_t innerUsage = 0;
-
-    assert(!m_txgraph->IsOversized(TxGraph::Level::MAIN));
-    m_txgraph->SanityCheck();
-
-    CCoinsViewCache mempoolDuplicate(const_cast<CCoinsViewCache*>(&active_coins_tip));
-
-    const auto score_with_topo{GetSortedScoreWithTopology()};
-
-    // Number of chunks is bounded by number of transactions.
-    const auto diagram{GetFeerateDiagram()};
-    assert(diagram.size() <= score_with_topo.size() + 1);
-    assert(diagram.size() >= 1);
-
-    std::optional<txiter> last_iter = std::nullopt;
-    auto diagram_iter = diagram.cbegin();
-
-    for (const auto& it : score_with_topo) {
-        // GetSortedScoreWithTopology() contains the same chunks as the feerate
-        // diagram. We do not know where the chunk boundaries are, but we can
-        // check that there are points at which they match the cumulative fee
-        // and weight.
-        // The feerate diagram should never get behind the current transaction
-        // size totals.
-        assert(diagram_iter->size >= check_total_adjusted_weight);
-        if (diagram_iter->fee == check_total_modified_fee &&
-                diagram_iter->size == check_total_adjusted_weight) {
-            ++diagram_iter;
-        }
-        checkTotal += it->GetTxSize();
-        check_total_adjusted_weight += it->GetAdjustedWeight();
-        check_total_fee += it->GetFee();
-        check_total_modified_fee += it->GetModifiedFee();
-        innerUsage += it->DynamicMemoryUsage();
-        const CTransaction& tx = it->GetTx();
-
-        if (last_iter) {
-            assert(m_txgraph->CompareMainOrder(**last_iter, *it) < 0);
-        }
-        last_iter = it;
-
-        std::set<CTxMemPoolEntry::CTxMemPoolEntryRef, CompareIteratorByHash> setParentCheck;
-        std::set<CTxMemPoolEntry::CTxMemPoolEntryRef, CompareIteratorByHash> setParentsStored;
-        for (const CTxIn &txin : tx.vin) {
-            // Check that every mempool transaction's inputs refer to available coins, or other mempool tx's.
-            indexed_transaction_set::const_iterator it2 = mapTx.find(txin.prevout.hash);
-            if (it2 != mapTx.end()) {
-                const CTransaction& tx2 = it2->GetTx();
-                assert(tx2.vout.size() > txin.prevout.n && !tx2.vout[txin.prevout.n].IsNull());
-                setParentCheck.insert(*it2);
-            }
-            // We are iterating through the mempool entries sorted
-            // topologically and by mining score. All parents must have been
-            // checked before their children and their coins added to the
-            // mempoolDuplicate coins cache.
-            assert(mempoolDuplicate.HaveCoin(txin.prevout));
-            // Check whether its inputs are marked in mapNextTx.
-            auto it3 = mapNextTx.find(txin.prevout);
-            assert(it3 != mapNextTx.end());
-            assert(it3->first == &txin.prevout);
-            assert(&it3->second->GetTx() == &tx);
-        }
-        auto comp = [](const CTxMemPoolEntry& a, const CTxMemPoolEntry& b) -> bool {
-            return a.GetTx().GetHash() == b.GetTx().GetHash();
-        };
-        for (auto &txentry : GetParents(*it)) {
-            setParentsStored.insert(dynamic_cast<const CTxMemPoolEntry&>(txentry.get()));
-        }
-        assert(setParentCheck.size() == setParentsStored.size());
-        assert(std::equal(setParentCheck.begin(), setParentCheck.end(), setParentsStored.begin(), comp));
-
-        // Check children against mapNextTx
-        std::set<CTxMemPoolEntry::CTxMemPoolEntryRef, CompareIteratorByHash> setChildrenCheck;
-        std::set<CTxMemPoolEntry::CTxMemPoolEntryRef, CompareIteratorByHash> setChildrenStored;
-        auto iter = mapNextTx.lower_bound(COutPoint(it->GetTx().GetHash(), 0));
-        for (; iter != mapNextTx.end() && iter->first->hash == it->GetTx().GetHash(); ++iter) {
-            txiter childit = iter->second;
-            assert(childit != mapTx.end()); // mapNextTx points to in-mempool transactions
-            setChildrenCheck.insert(*childit);
-        }
-        for (auto &txentry : GetChildren(*it)) {
-            setChildrenStored.insert(dynamic_cast<const CTxMemPoolEntry&>(txentry.get()));
-        }
-        assert(setChildrenCheck.size() == setChildrenStored.size());
-        assert(std::equal(setChildrenCheck.begin(), setChildrenCheck.end(), setChildrenStored.begin(), comp));
-
-        TxValidationState dummy_state; // Not used. CheckTxInputs() should always pass
-        CAmount txfee = 0;
-        assert(!tx.IsCoinBase());
-        assert(Consensus::CheckTxInputs(tx, dummy_state, mempoolDuplicate, spendheight, consensus_params, txfee));
-        for (const auto& input: tx.vin) mempoolDuplicate.SpendCoin(input.prevout);
-        AddCoins(mempoolDuplicate, tx, std::numeric_limits<int>::max());
-    }
-    for (auto it = mapNextTx.cbegin(); it != mapNextTx.cend(); it++) {
-        indexed_transaction_set::const_iterator it2 = it->second;
-        assert(it2 != mapTx.end());
-    }
-
-    ++diagram_iter;
-    assert(diagram_iter == diagram.cend());
-
-    assert(totalTxSize == checkTotal);
-    assert(m_total_fee == check_total_fee);
-    assert(diagram.back().fee == check_total_modified_fee);
-    assert(diagram.back().size == check_total_adjusted_weight);
-    assert(innerUsage == cachedInnerUsage);
-}
-
-std::vector<CTxMemPool::txiter> CTxMemPool::ExtractBestByMiningScoreWithTopology(std::vector<Wtxid>& wtxids, size_t n_to_sort) const
-{
-    /* This function takes a vector of `wtxids`, and returns the
-     * best mempool entries corresponding to those `wtxids` (by mining
-     * score/topology). It updates the input `wtxids` so that multiple
-     * calls with the same vector will drain that vector to empty.
-     *
-     * It operates under the following constraints:
-     *   - wtxids that do not correspond to a mempool entry are dropped
-     *   - the return vector contains no duplicates, either with itself
-     *     or with the updated `wtxids` input.
-     *   - the return vector will have `n_to_sort` entries (or `wtxids`
-           will become empty).
-     *   - the `wtxids` vector will be reduced by at least `n_to_sort`
-     *     entries (or will become empty).
-     */
-
-    auto cmp = [&](const auto& a, const auto& b) EXCLUSIVE_LOCKS_REQUIRED(cs) noexcept { return m_txgraph->CompareMainOrder(*a, *b) < 0; };
-
-    std::vector<txiter> res;
-
-    n_to_sort = std::min(wtxids.size(), n_to_sort);
-    if (n_to_sort > 0) {
-        res.reserve(wtxids.size());
-        std::sort(wtxids.begin(), wtxids.end());
-        for (auto it = wtxids.begin(); it != wtxids.end(); ++it) {
-            // skip duplicates
-            auto itnext = it + 1;
-            if (itnext != wtxids.end() && *it == *itnext) continue;
-
-            if (auto i{GetIter(*it)}; i.has_value()) {
-                res.push_back(i.value());
-            }
-        }
-        wtxids.clear();
-
-        if (!res.empty()) {
-            auto begin = res.begin();
-            auto end = res.end();
-            auto middle = end;
-            if (n_to_sort >= res.size()) {
-                // use regular sort when sorting everything
-                std::sort(begin, end, cmp);
-            } else {
-                middle = begin + n_to_sort;
-                std::partial_sort(begin, middle, end, cmp);
-            }
-            auto it = middle;
-            while (it != end) {
-                wtxids.push_back((*it)->GetTx().GetWitnessHash());
-                ++it;
-            }
-            res.erase(middle, end);
-        }
-    }
-    return res;
-}
-
-std::vector<CTxMemPool::indexed_transaction_set::const_iterator> CTxMemPool::GetSortedScoreWithTopology() const
-{
-    std::vector<indexed_transaction_set::const_iterator> iters;
-    AssertLockHeld(cs);
-
-    iters.reserve(mapTx.size());
-
-    for (indexed_transaction_set::iterator mi = mapTx.begin(); mi != mapTx.end(); ++mi) {
-        iters.push_back(mi);
-    }
-    std::sort(iters.begin(), iters.end(), [this](const auto& a, const auto& b) EXCLUSIVE_LOCKS_REQUIRED(cs) noexcept {
-        return m_txgraph->CompareMainOrder(*a, *b) < 0;
-    });
-    return iters;
-}
-
-std::vector<CTxMemPoolEntryRef> CTxMemPool::entryAll() const
-{
-    AssertLockHeld(cs);
-
-    std::vector<CTxMemPoolEntryRef> ret;
-    ret.reserve(mapTx.size());
-    for (const auto& it : GetSortedScoreWithTopology()) {
-        ret.emplace_back(*it);
-    }
-    return ret;
-}
-
-std::vector<TxMempoolInfo> CTxMemPool::infoAll() const
-{
-    LOCK(cs);
-    auto iters = GetSortedScoreWithTopology();
-
-    std::vector<TxMempoolInfo> ret;
-    ret.reserve(mapTx.size());
-    for (auto it : iters) {
-        ret.push_back(GetInfo(it));
-    }
-
-    return ret;
-}
-
-const CTxMemPoolEntry* CTxMemPool::GetEntry(const Txid& txid) const
-{
-    AssertLockHeld(cs);
-    const auto i = mapTx.find(txid);
-    return i == mapTx.end() ? nullptr : &(*i);
-}
-
-CTransactionRef CTxMemPool::get(const Txid& hash) const
-{
-    LOCK(cs);
-    indexed_transaction_set::const_iterator i = mapTx.find(hash);
-    if (i == mapTx.end())
-        return nullptr;
-    return i->GetSharedTx();
-}
-
-CTransactionRef CTxMemPool::get(const Wtxid& hash) const
-{
-    LOCK(cs);
-    const auto& wtxid_map{mapTx.get<index_by_wtxid>()};
-    const auto it{wtxid_map.find(hash)};
-    if (it == wtxid_map.end()) return nullptr;
-    return it->GetSharedTx();
-}
-
-void CTxMemPool::PrioritiseTransaction(const Txid& hash, const CAmount& nFeeDelta)
-{
     {
-        LOCK(cs);
-        CAmount &delta = mapDeltas[hash];
-        delta = SaturatingAdd(delta, nFeeDelta);
-        txiter it = mapTx.find(hash);
-        if (it != mapTx.end()) {
-            // PrioritiseTransaction calls stack on previous ones. Set the new
-            // transaction fee to be current modified fee + feedelta.
-            it->UpdateModifiedFee(nFeeDelta);
-            m_txgraph->SetTransactionFee(*it, it->GetModifiedFee());
-            ++nTransactionsUpdated;
+        mapTx[hash] = entry;
+        const CTransaction& tx = mapTx[hash].GetTx();
+        if(!tx.HasZerocoinSpendInputs()) {
+            for (unsigned int i = 0; i < tx.vin.size(); i++)
+                mapNextTx[tx.vin[i].prevout] = CInPoint(&tx, i);
         }
-        if (delta == 0) {
-            mapDeltas.erase(hash);
-            LogInfo("PrioritiseTransaction: %s (%sin mempool) delta cleared\n", hash.ToString(), it == mapTx.end() ? "not " : "");
-        } else {
-            LogInfo("PrioritiseTransaction: %s (%sin mempool) fee += %s, new delta=%s\n",
-                      hash.ToString(),
-                      it == mapTx.end() ? "not " : "",
-                      FormatMoney(nFeeDelta),
-                      FormatMoney(delta));
-        }
+        nTransactionsUpdated++;
+        totalTxSize += entry.GetTxSize();
     }
-}
-
-void CTxMemPool::ApplyDelta(const Txid& hash, CAmount &nFeeDelta) const
-{
-    AssertLockHeld(cs);
-    std::map<Txid, CAmount>::const_iterator pos = mapDeltas.find(hash);
-    if (pos == mapDeltas.end())
-        return;
-    const CAmount &delta = pos->second;
-    nFeeDelta += delta;
-}
-
-void CTxMemPool::ClearPrioritisation(const Txid& hash)
-{
-    AssertLockHeld(cs);
-    mapDeltas.erase(hash);
-}
-
-std::vector<CTxMemPool::delta_info> CTxMemPool::GetPrioritisedTransactions() const
-{
-    AssertLockNotHeld(cs);
-    LOCK(cs);
-    std::vector<delta_info> result;
-    result.reserve(mapDeltas.size());
-    for (const auto& [txid, delta] : mapDeltas) {
-        const auto iter{mapTx.find(txid)};
-        const bool in_mempool{iter != mapTx.end()};
-        std::optional<CAmount> modified_fee;
-        if (in_mempool) modified_fee = iter->GetModifiedFee();
-        result.emplace_back(delta_info{in_mempool, delta, modified_fee, txid});
-    }
-    return result;
-}
-
-const CTransaction* CTxMemPool::GetConflictTx(const COutPoint& prevout) const
-{
-    const auto it = mapNextTx.find(prevout);
-    return it == mapNextTx.end() ? nullptr : &(it->second->GetTx());
-}
-
-std::optional<CTxMemPool::txiter> CTxMemPool::GetIter(const Txid& txid) const
-{
-    AssertLockHeld(cs);
-    auto it = mapTx.find(txid);
-    return it != mapTx.end() ? std::make_optional(it) : std::nullopt;
-}
-
-std::optional<CTxMemPool::txiter> CTxMemPool::GetIter(const Wtxid& wtxid) const
-{
-    AssertLockHeld(cs);
-    auto it{mapTx.project<0>(mapTx.get<index_by_wtxid>().find(wtxid))};
-    return it != mapTx.end() ? std::make_optional(it) : std::nullopt;
-}
-
-CTxMemPool::setEntries CTxMemPool::GetIterSet(const std::set<Txid>& hashes) const
-{
-    CTxMemPool::setEntries ret;
-    for (const auto& h : hashes) {
-        const auto mi = GetIter(h);
-        if (mi) ret.insert(*mi);
-    }
-    return ret;
-}
-
-std::vector<CTxMemPool::txiter> CTxMemPool::GetIterVec(const std::vector<Txid>& txids) const
-{
-    AssertLockHeld(cs);
-    std::vector<txiter> ret;
-    ret.reserve(txids.size());
-    for (const auto& txid : txids) {
-        const auto it{GetIter(txid)};
-        if (!it) return {};
-        ret.push_back(*it);
-    }
-    return ret;
-}
-
-bool CTxMemPool::HasNoInputsOf(const CTransaction &tx) const
-{
-    for (unsigned int i = 0; i < tx.vin.size(); i++)
-        if (exists(tx.vin[i].prevout.hash))
-            return false;
     return true;
 }
 
-CCoinsViewMemPool::CCoinsViewMemPool(CCoinsView* baseIn, const CTxMemPool& mempoolIn) : CCoinsViewBacked(baseIn), mempool(mempoolIn) { }
+
+void CTxMemPool::remove(const CTransaction& origTx, std::list<CTransaction>& removed, bool fRecursive)
+{
+    // Remove transaction from memory pool
+    {
+        LOCK(cs);
+        std::deque<uint256> txToRemove;
+        txToRemove.push_back(origTx.GetHash());
+        if (fRecursive && !mapTx.count(origTx.GetHash())) {
+            // If recursively removing but origTx isn't in the mempool
+            // be sure to remove any children that are in the pool. This can
+            // happen during chain re-orgs if origTx isn't re-accepted into
+            // the mempool for any reason.
+            for (unsigned int i = 0; i < origTx.vout.size(); i++) {
+                std::map<COutPoint, CInPoint>::iterator it = mapNextTx.find(COutPoint(origTx.GetHash(), i));
+                if (it == mapNextTx.end())
+                    continue;
+                txToRemove.push_back(it->second.ptx->GetHash());
+            }
+        }
+        while (!txToRemove.empty()) {
+            uint256 hash = txToRemove.front();
+            txToRemove.pop_front();
+            if (!mapTx.count(hash))
+                continue;
+            const CTransaction& tx = mapTx[hash].GetTx();
+            if (fRecursive) {
+                for (unsigned int i = 0; i < tx.vout.size(); i++) {
+                    std::map<COutPoint, CInPoint>::iterator it = mapNextTx.find(COutPoint(hash, i));
+                    if (it == mapNextTx.end())
+                        continue;
+                    txToRemove.push_back(it->second.ptx->GetHash());
+                }
+            }
+            for (const CTxIn& txin : tx.vin)
+                mapNextTx.erase(txin.prevout);
+
+            removed.push_back(tx);
+            totalTxSize -= mapTx[hash].GetTxSize();
+            mapTx.erase(hash);
+            nTransactionsUpdated++;
+        }
+    }
+}
+
+void CTxMemPool::removeCoinbaseSpends(const CCoinsViewCache* pcoins, unsigned int nMemPoolHeight)
+{
+    // Remove transactions spending a coinbase or coinstake which are now immature.
+    LOCK(cs);
+
+    std::list<CTransaction> transactionsToRemove;
+
+    for (std::map<uint256, CTxMemPoolEntry>::const_iterator it = mapTx.begin();
+         it != mapTx.end(); it++) {
+        const CTransaction& tx = it->second.GetTx();
+
+        for (const CTxIn& txin : tx.vin) {
+            std::map<uint256, CTxMemPoolEntry>::const_iterator it2 =
+                mapTx.find(txin.prevout.hash);
+
+            if (it2 != mapTx.end())
+                continue;
+
+            const Coin& coin = pcoins->AccessCoin(txin.prevout);
+
+            if (fSanityCheck)
+                assert(!coin.IsSpent());
+
+            if (coin.IsSpent() ||
+                ((coin.IsCoinBase() || coin.IsCoinStake()) &&
+                 (signed long)nMemPoolHeight - coin.nHeight <
+                     Params().GetConsensus().nCoinbaseMaturity)) {
+                transactionsToRemove.push_back(tx);
+                break;
+            }
+        }
+    }
+
+    for (const CTransaction& tx : transactionsToRemove) {
+        std::list<CTransaction> removed;
+        remove(tx, removed, true);
+    }
+}
+
+void CTxMemPool::removeConflicts(const CTransaction& tx, std::list<CTransaction>& removed)
+{
+    // Remove transactions which depend on inputs of tx, recursively
+    std::list<CTransaction> result;
+    LOCK(cs);
+    for (const CTxIn& txin : tx.vin) {
+        std::map<COutPoint, CInPoint>::iterator it = mapNextTx.find(txin.prevout);
+        if (it != mapNextTx.end()) {
+            const CTransaction& txConflict = *it->second.ptx;
+            if (txConflict != tx) {
+                remove(txConflict, removed, true);
+            }
+        }
+    }
+}
+
+/**
+ * Called when a block is connected. Removes from mempool and updates the miner fee estimator.
+ */
+void CTxMemPool::removeForBlock(const std::vector<CTransaction>& vtx, unsigned int nBlockHeight, std::list<CTransaction>& conflicts)
+{
+    LOCK(cs);
+    std::vector<CTxMemPoolEntry> entries;
+    for (const CTransaction& tx : vtx) {
+        uint256 hash = tx.GetHash();
+        if (mapTx.count(hash))
+            entries.push_back(mapTx[hash]);
+    }
+    minerPolicyEstimator->seenBlock(entries, nBlockHeight, minRelayFee);
+    for (const CTransaction& tx : vtx) {
+        std::list<CTransaction> dummy;
+        remove(tx, dummy, false);
+        removeConflicts(tx, conflicts);
+        ClearPrioritisation(tx.GetHash());
+    }
+}
+
+void CTxMemPool::clear()
+{
+    LOCK(cs);
+    mapTx.clear();
+    mapNextTx.clear();
+    totalTxSize = 0;
+    ++nTransactionsUpdated;
+}
+
+void CTxMemPool::check(const CCoinsViewCache* pcoins) const
+{
+    if (!fSanityCheck)
+        return;
+
+    LogPrint(BCLog::MEMPOOL, "Checking mempool with %u transactions and %u inputs\n",
+             (unsigned int)mapTx.size(),
+             (unsigned int)mapNextTx.size());
+
+    uint64_t checkTotal = 0;
+
+    CCoinsViewCache mempoolDuplicate(const_cast<CCoinsViewCache*>(pcoins));
+
+    LOCK(cs);
+    std::list<const CTxMemPoolEntry*> waitingOnDependants;
+
+    for (std::map<uint256, CTxMemPoolEntry>::const_iterator it = mapTx.begin();
+         it != mapTx.end(); it++) {
+
+        unsigned int i = 0;
+        checkTotal += it->second.GetTxSize();
+
+        const CTransaction& tx = it->second.GetTx();
+        bool fDependsWait = false;
+
+        for (const CTxIn& txin : tx.vin) {
+
+            // Check that every mempool transaction's inputs refer to available coins,
+            // or other mempool tx's.
+            std::map<uint256, CTxMemPoolEntry>::const_iterator it2 =
+                mapTx.find(txin.prevout.hash);
+
+            if (it2 != mapTx.end()) {
+                const CTransaction& tx2 = it2->second.GetTx();
+                assert(tx2.vout.size() > txin.prevout.n &&
+                       !tx2.vout[txin.prevout.n].IsNull());
+                fDependsWait = true;
+            } else if (!txin.IsZerocoinSpend()) {
+                const Coin& coin = pcoins->AccessCoin(txin.prevout);
+                assert(!coin.IsSpent());
+            }
+
+            // Check whether its inputs are marked in mapNextTx.
+            if (!txin.IsZerocoinSpend()) {
+                std::map<COutPoint, CInPoint>::const_iterator it3 =
+                    mapNextTx.find(txin.prevout);
+
+                assert(it3 != mapNextTx.end());
+                assert(it3->second.ptx == &tx);
+                assert(it3->second.n == i);
+            } else {
+                fDependsWait = false;
+            }
+
+            i++;
+        }
+
+        if (fDependsWait)
+            waitingOnDependants.push_back(&it->second);
+        else {
+            CValidationState state;
+            CTxUndo undo;
+            PrecomputedTransactionData precomTxData(tx);
+
+            assert(CheckInputs(
+                tx,
+                state,
+                mempoolDuplicate,
+                false,
+                0,
+                false,
+                precomTxData,
+                nullptr));
+
+            UpdateCoins(tx, state, mempoolDuplicate, undo, 1000000);
+        }
+    }
+
+    unsigned int stepsSinceLastRemove = 0;
+
+    while (!waitingOnDependants.empty()) {
+        const CTxMemPoolEntry* entry = waitingOnDependants.front();
+        waitingOnDependants.pop_front();
+
+        CValidationState state;
+
+        if (!mempoolDuplicate.HaveInputs(entry->GetTx())) {
+            waitingOnDependants.push_back(entry);
+            stepsSinceLastRemove++;
+            assert(stepsSinceLastRemove < waitingOnDependants.size());
+        } else {
+            PrecomputedTransactionData precomTxData(entry->GetTx());
+
+            assert(CheckInputs(
+                entry->GetTx(),
+                state,
+                mempoolDuplicate,
+                false,
+                0,
+                false,
+                precomTxData,
+                nullptr));
+
+            CTxUndo undo;
+            UpdateCoins(entry->GetTx(), state, mempoolDuplicate, undo, 1000000);
+            stepsSinceLastRemove = 0;
+        }
+    }
+
+    for (std::map<COutPoint, CInPoint>::const_iterator it = mapNextTx.begin();
+         it != mapNextTx.end(); it++) {
+
+        uint256 hash = it->second.ptx->GetHash();
+
+        std::map<uint256, CTxMemPoolEntry>::const_iterator it2 =
+            mapTx.find(hash);
+
+        assert(it2 != mapTx.end());
+
+        const CTransaction& tx = it2->second.GetTx();
+
+        assert(&tx == it->second.ptx);
+        assert(tx.vin.size() > it->second.n);
+        assert(it->first == it->second.ptx->vin[it->second.n].prevout);
+    }
+
+    assert(totalTxSize == checkTotal);
+}
+
+void CTxMemPool::queryHashes(std::vector<uint256>& vtxid)
+{
+    vtxid.clear();
+
+    LOCK(cs);
+    vtxid.reserve(mapTx.size());
+    for (std::map<uint256, CTxMemPoolEntry>::iterator mi = mapTx.begin(); mi != mapTx.end(); ++mi)
+        vtxid.push_back((*mi).first);
+}
+
+void CTxMemPool::getTransactions(std::set<uint256>& setTxid)
+{
+    setTxid.clear();
+
+    LOCK(cs);
+    for (std::map<uint256, CTxMemPoolEntry>::iterator mi = mapTx.begin(); mi != mapTx.end(); ++mi)
+        setTxid.insert((*mi).first);
+}
+
+bool CTxMemPool::lookup(uint256 hash, CTransaction& result) const
+{
+    LOCK(cs);
+    std::map<uint256, CTxMemPoolEntry>::const_iterator i = mapTx.find(hash);
+    if (i == mapTx.end()) return false;
+    result = i->second.GetTx();
+    return true;
+}
+
+CFeeRate CTxMemPool::estimateFee(int nBlocks) const
+{
+    LOCK(cs);
+    return minerPolicyEstimator->estimateFee(nBlocks);
+}
+double CTxMemPool::estimatePriority(int nBlocks) const
+{
+    LOCK(cs);
+    return minerPolicyEstimator->estimatePriority(nBlocks);
+}
+
+bool CTxMemPool::WriteFeeEstimates(CAutoFile& fileout) const
+{
+    try {
+        LOCK(cs);
+        fileout << 120000;         // version required to read: 0.12.00 or later
+        fileout << CLIENT_VERSION; // version that wrote the file
+        minerPolicyEstimator->Write(fileout);
+    } catch (const std::exception&) {
+        LogPrintf("CTxMemPool::WriteFeeEstimates() : unable to write policy estimator data (non-fatal)");
+        return false;
+    }
+    return true;
+}
+
+bool CTxMemPool::ReadFeeEstimates(CAutoFile& filein)
+{
+    try {
+        int nVersionRequired, nVersionThatWrote;
+        filein >> nVersionRequired >> nVersionThatWrote;
+        if (nVersionRequired > CLIENT_VERSION)
+            return error("CTxMemPool::ReadFeeEstimates() : up-version (%d) fee estimate file", nVersionRequired);
+
+        LOCK(cs);
+        minerPolicyEstimator->Read(filein, minRelayFee);
+    } catch (const std::exception&) {
+        LogPrintf("CTxMemPool::ReadFeeEstimates() : unable to read policy estimator data (non-fatal)");
+        return false;
+    }
+    return true;
+}
+
+void CTxMemPool::PrioritiseTransaction(const uint256 hash, const std::string strHash, double dPriorityDelta, const CAmount& nFeeDelta)
+{
+    {
+        LOCK(cs);
+        std::pair<double, CAmount>& deltas = mapDeltas[hash];
+        deltas.first += dPriorityDelta;
+        deltas.second += nFeeDelta;
+    }
+    LogPrintf("PrioritiseTransaction: %s priority += %f, fee += %d\n", strHash, dPriorityDelta, FormatMoney(nFeeDelta));
+}
+
+void CTxMemPool::ApplyDeltas(const uint256 hash, double& dPriorityDelta, CAmount& nFeeDelta)
+{
+    LOCK(cs);
+    std::map<uint256, std::pair<double, CAmount> >::iterator pos = mapDeltas.find(hash);
+    if (pos == mapDeltas.end())
+        return;
+    const std::pair<double, CAmount>& deltas = pos->second;
+    dPriorityDelta += deltas.first;
+    nFeeDelta += deltas.second;
+}
+
+void CTxMemPool::ClearPrioritisation(const uint256 hash)
+{
+    LOCK(cs);
+    mapDeltas.erase(hash);
+}
+
+CCoinsViewMemPool::CCoinsViewMemPool(CCoinsView* baseIn, CTxMemPool& mempoolIn)
+    : CCoinsViewBacked(baseIn),
+      mempool(mempoolIn)
+{
+}
 
 bool CCoinsViewMemPool::GetCoin(const COutPoint& outpoint, Coin& coin) const
 {
-    // Check to see if the inputs are made available by another tx in the package.
-    // These Coins would not be available in the underlying CoinsView.
-    if (auto it = m_temp_added.find(outpoint); it != m_temp_added.end()) {
-        coin = it->second;
-        m_non_base_coins.emplace(outpoint);
-        return true;
-    }
-
     // If an entry in the mempool exists, always return that one, as it's guaranteed to never
     // conflict with the underlying cache, and it cannot have pruned entries (as it contains full)
     // transactions. First checking the underlying cache risks returning a pruned entry instead.
-    CTransactionRef ptx = mempool.get(outpoint.hash);
-    if (ptx) {
-        if (outpoint.n < ptx->vout.size()) {
-            coin = Coin(ptx->vout[outpoint.n], MEMPOOL_HEIGHT, false, false);
-            m_non_base_coins.emplace(outpoint);
+    CTransaction tx;
+    if (mempool.lookup(outpoint.hash, tx)) {
+        if (outpoint.n < tx.vout.size()) {
+            coin = Coin(tx.vout[outpoint.n], MEMPOOL_HEIGHT, false, false);
             return true;
-        }
-        return false;
-    }
-
-    return base->GetCoin(outpoint, coin);
-}
-
-void CCoinsViewMemPool::PackageAddTransaction(const CTransactionRef& tx)
-{
-    for (unsigned int n = 0; n < tx->vout.size(); ++n) {
-        const COutPoint outpoint{tx->GetHash(), n};
-        m_temp_added.emplace(outpoint, Coin(tx->vout[n], MEMPOOL_HEIGHT, false, false));
-        m_non_base_coins.emplace(outpoint);
-    }
-}
-
-void CCoinsViewMemPool::Reset()
-{
-    m_temp_added.clear();
-    m_non_base_coins.clear();
-}
-
-size_t CTxMemPool::DynamicMemoryUsage() const {
-    LOCK(cs);
-    // Estimate the overhead of mapTx to be 9 pointers (3 pointers per index) + an allocation, as no exact formula for boost::multi_index_contained is implemented.
-    return memusage::MallocUsage(sizeof(CTxMemPoolEntry) + 9 * sizeof(void*)) * mapTx.size() + memusage::DynamicUsage(mapNextTx) + memusage::DynamicUsage(mapDeltas) + memusage::DynamicUsage(txns_randomized) + m_txgraph->GetMainMemoryUsage() + cachedInnerUsage;
-}
-
-void CTxMemPool::RemoveUnbroadcastTx(const Txid& txid, const bool unchecked) {
-    LOCK(cs);
-
-    if (m_unbroadcast_txids.erase(txid))
-    {
-        LogDebug(BCLog::MEMPOOL, "Removed %s from set of unbroadcast txns%s", txid.GetHex(), (unchecked ? " before confirmation that txn was sent out" : ""));
-    }
-}
-
-void CTxMemPool::RemoveStaged(setEntries &stage, MemPoolRemovalReason reason) {
-    AssertLockHeld(cs);
-    for (txiter it : stage) {
-        removeUnchecked(it, reason);
-    }
-}
-
-bool CTxMemPool::CheckPolicyLimits(const CTransactionRef& tx)
-{
-    LOCK(cs);
-    // Use ChangeSet interface to check whether the cluster count
-    // limits would be violated. Note that the changeset will be destroyed
-    // when it goes out of scope.
-    auto changeset = GetChangeSet();
-    (void) changeset->StageAddition(tx, /*fee=*/0, /*time=*/0, /*entry_height=*/0, /*entry_sequence=*/0, /*spends_coinbase=*/false, /*sigops_cost=*/0, LockPoints{});
-    return changeset->CheckMemPoolPolicyLimits();
-}
-
-int CTxMemPool::Expire(std::chrono::seconds time)
-{
-    AssertLockHeld(cs);
-    Assume(!m_have_changeset);
-    indexed_transaction_set::index<entry_time>::type::iterator it = mapTx.get<entry_time>().begin();
-    setEntries toremove;
-    while (it != mapTx.get<entry_time>().end() && it->GetTime() < time) {
-        toremove.insert(mapTx.project<0>(it));
-        it++;
-    }
-    setEntries stage;
-    for (txiter removeit : toremove) {
-        CalculateDescendants(removeit, stage);
-    }
-    RemoveStaged(stage, MemPoolRemovalReason::EXPIRY);
-    return stage.size();
-}
-
-CFeeRate CTxMemPool::GetMinFee(size_t sizelimit) const {
-    LOCK(cs);
-    if (!blockSinceLastRollingFeeBump || rollingMinimumFeeRate == 0)
-        return CFeeRate(llround(rollingMinimumFeeRate));
-
-    int64_t time = GetTime();
-    if (time > lastRollingFeeUpdate + 10) {
-        double halflife = ROLLING_FEE_HALFLIFE;
-        if (DynamicMemoryUsage() < sizelimit / 4)
-            halflife /= 4;
-        else if (DynamicMemoryUsage() < sizelimit / 2)
-            halflife /= 2;
-
-        rollingMinimumFeeRate = rollingMinimumFeeRate / pow(2.0, (time - lastRollingFeeUpdate) / halflife);
-        lastRollingFeeUpdate = time;
-
-        if (rollingMinimumFeeRate < (double)m_opts.incremental_relay_feerate.GetFeePerK() / 2) {
-            rollingMinimumFeeRate = 0;
-            return CFeeRate(0);
-        }
-    }
-    return std::max(CFeeRate(llround(rollingMinimumFeeRate)), m_opts.incremental_relay_feerate);
-}
-
-void CTxMemPool::trackPackageRemoved(const CFeeRate& rate) {
-    AssertLockHeld(cs);
-    if (rate.GetFeePerK() > rollingMinimumFeeRate) {
-        rollingMinimumFeeRate = rate.GetFeePerK();
-        blockSinceLastRollingFeeBump = false;
-    }
-}
-
-void CTxMemPool::TrimToSize(size_t sizelimit, std::vector<COutPoint>* pvNoSpendsRemaining) {
-    AssertLockHeld(cs);
-    Assume(!m_have_changeset);
-
-    unsigned nTxnRemoved = 0;
-    CFeeRate maxFeeRateRemoved(0);
-
-    while (!mapTx.empty() && DynamicMemoryUsage() > sizelimit) {
-        const auto &[worst_chunk, feeperweight] = m_txgraph->GetWorstMainChunk();
-        FeePerVSize feerate = ToFeePerVSize(feeperweight);
-        CFeeRate removed{feerate.fee, feerate.size};
-
-        // We set the new mempool min fee to the feerate of the removed set, plus the
-        // "minimum reasonable fee rate" (ie some value under which we consider txn
-        // to have 0 fee). This way, we don't allow txn to enter mempool with feerate
-        // equal to txn which were removed with no block in between.
-        removed += m_opts.incremental_relay_feerate;
-        trackPackageRemoved(removed);
-        maxFeeRateRemoved = std::max(maxFeeRateRemoved, removed);
-
-        nTxnRemoved += worst_chunk.size();
-
-        std::vector<CTransaction> txn;
-        if (pvNoSpendsRemaining) {
-            txn.reserve(worst_chunk.size());
-            for (auto ref : worst_chunk) {
-                txn.emplace_back(static_cast<const CTxMemPoolEntry&>(*ref).GetTx());
-            }
-        }
-
-        setEntries stage;
-        for (auto ref : worst_chunk) {
-            stage.insert(mapTx.iterator_to(static_cast<const CTxMemPoolEntry&>(*ref)));
-        }
-        for (auto e : stage) {
-            removeUnchecked(e, MemPoolRemovalReason::SIZELIMIT);
-        }
-        if (pvNoSpendsRemaining) {
-            for (const CTransaction& tx : txn) {
-                for (const CTxIn& txin : tx.vin) {
-                    if (exists(txin.prevout.hash)) continue;
-                    pvNoSpendsRemaining->push_back(txin.prevout);
-                }
-            }
+        } else {
+            return false;
         }
     }
 
-    if (maxFeeRateRemoved > CFeeRate(0)) {
-        LogDebug(BCLog::MEMPOOL, "Removed %u txn, rolling minimum fee bumped to %s\n", nTxnRemoved, maxFeeRateRemoved.ToString());
-    }
+    return (base->GetCoin(outpoint, coin) && !coin.IsSpent());
 }
 
-std::tuple<size_t, size_t, CAmount> CTxMemPool::CalculateAncestorData(const CTxMemPoolEntry& entry) const
+bool CCoinsViewMemPool::HaveCoin(const COutPoint& outpoint) const
 {
-    auto ancestors = m_txgraph->GetAncestors(entry, TxGraph::Level::MAIN);
-
-    size_t ancestor_count = ancestors.size();
-    size_t ancestor_size = 0;
-    CAmount ancestor_fees = 0;
-    for (auto tx: ancestors) {
-        const CTxMemPoolEntry& anc = static_cast<const CTxMemPoolEntry&>(*tx);
-        ancestor_size += anc.GetTxSize();
-        ancestor_fees += anc.GetModifiedFee();
-    }
-    return {ancestor_count, ancestor_size, ancestor_fees};
-}
-
-std::tuple<size_t, size_t, CAmount> CTxMemPool::CalculateDescendantData(const CTxMemPoolEntry& entry) const
-{
-    auto descendants = m_txgraph->GetDescendants(entry, TxGraph::Level::MAIN);
-    size_t descendant_count = descendants.size();
-    size_t descendant_size = 0;
-    CAmount descendant_fees = 0;
-
-    for (auto tx: descendants) {
-        const CTxMemPoolEntry &desc = static_cast<const CTxMemPoolEntry&>(*tx);
-        descendant_size += desc.GetTxSize();
-        descendant_fees += desc.GetModifiedFee();
-    }
-    return {descendant_count, descendant_size, descendant_fees};
-}
-
-void CTxMemPool::GetTransactionAncestry(const Txid& txid, size_t& ancestors, size_t& cluster_count, size_t* const ancestorsize, CAmount* const ancestorfees) const {
-    LOCK(cs);
-    auto it = mapTx.find(txid);
-    ancestors = cluster_count = 0;
-    if (it != mapTx.end()) {
-        auto [ancestor_count, ancestor_size, ancestor_fees] = CalculateAncestorData(*it);
-        ancestors = ancestor_count;
-        if (ancestorsize) *ancestorsize = ancestor_size;
-        if (ancestorfees) *ancestorfees = ancestor_fees;
-        cluster_count = m_txgraph->GetCluster(*it, TxGraph::Level::MAIN).size();
-    }
-}
-
-bool CTxMemPool::GetLoadTried() const
-{
-    LOCK(cs);
-    return m_load_tried;
-}
-
-void CTxMemPool::SetLoadTried(bool load_tried)
-{
-    LOCK(cs);
-    m_load_tried = load_tried;
-}
-
-std::vector<CTxMemPool::txiter> CTxMemPool::GatherClusters(const std::vector<Txid>& txids) const
-{
-    AssertLockHeld(cs);
-
-    std::vector<CTxMemPool::txiter> ret;
-    std::set<const CTxMemPoolEntry*> unique_cluster_representatives;
-    for (auto txid : txids) {
-        auto it = mapTx.find(txid);
-        if (it != mapTx.end()) {
-            // Note that TxGraph::GetCluster will return results in graph
-            // order, which is deterministic (as long as we are not modifying
-            // the graph).
-            auto cluster = m_txgraph->GetCluster(*it, TxGraph::Level::MAIN);
-            if (unique_cluster_representatives.insert(static_cast<const CTxMemPoolEntry*>(&(**cluster.begin()))).second) {
-                for (auto tx : cluster) {
-                    ret.emplace_back(mapTx.iterator_to(static_cast<const CTxMemPoolEntry&>(*tx)));
-                }
-            }
-        }
-    }
-    if (ret.size() > 500) {
-        return {};
-    }
-    return ret;
-}
-
-util::Result<std::pair<std::vector<FeeFrac>, std::vector<FeeFrac>>> CTxMemPool::ChangeSet::CalculateChunksForRBF()
-{
-    LOCK(m_pool->cs);
-
-    if (!CheckMemPoolPolicyLimits()) {
-        return util::Error{Untranslated("cluster size limit exceeded")};
-    }
-
-    return m_pool->m_txgraph->GetMainStagingDiagrams();
-}
-
-CTxMemPool::ChangeSet::TxHandle CTxMemPool::ChangeSet::StageAddition(const CTransactionRef& tx, const CAmount fee, int64_t time, unsigned int entry_height, uint64_t entry_sequence, bool spends_coinbase, int64_t sigops_cost, LockPoints lp)
-{
-    LOCK(m_pool->cs);
-    Assume(m_to_add.find(tx->GetHash()) == m_to_add.end());
-    Assume(!m_dependencies_processed);
-
-    // We need to process dependencies after adding a new transaction.
-    m_dependencies_processed = false;
-
-    CAmount delta{0};
-    m_pool->ApplyDelta(tx->GetHash(), delta);
-
-    FeePerWeight feerate(fee, GetSigOpsAdjustedWeight(GetTransactionWeight(*tx), sigops_cost, ::nBytesPerSigOp));
-    auto newit = m_to_add.emplace(tx, fee, time, entry_height, entry_sequence, spends_coinbase, sigops_cost, lp).first;
-    m_pool->m_txgraph->AddTransaction(const_cast<CTxMemPoolEntry&>(*newit), feerate);
-    if (delta) {
-        newit->UpdateModifiedFee(delta);
-        m_pool->m_txgraph->SetTransactionFee(*newit, newit->GetModifiedFee());
-    }
-
-    m_entry_vec.push_back(newit);
-
-    return newit;
-}
-
-void CTxMemPool::ChangeSet::StageRemoval(CTxMemPool::txiter it)
-{
-    LOCK(m_pool->cs);
-    m_pool->m_txgraph->RemoveTransaction(*it);
-    m_to_remove.insert(it);
-}
-
-void CTxMemPool::ChangeSet::Apply()
-{
-    LOCK(m_pool->cs);
-    if (!m_dependencies_processed) {
-        ProcessDependencies();
-    }
-    m_pool->Apply(this);
-    m_to_add.clear();
-    m_to_remove.clear();
-    m_entry_vec.clear();
-    m_ancestors.clear();
-}
-
-void CTxMemPool::ChangeSet::ProcessDependencies()
-{
-    LOCK(m_pool->cs);
-    Assume(!m_dependencies_processed); // should only call this once.
-    for (const auto& entryptr : m_entry_vec) {
-        for (const auto &txin : entryptr->GetSharedTx()->vin) {
-            std::optional<txiter> piter = m_pool->GetIter(txin.prevout.hash);
-            if (!piter) {
-                auto it = m_to_add.find(txin.prevout.hash);
-                if (it != m_to_add.end()) {
-                    piter = std::make_optional(it);
-                }
-            }
-            if (piter) {
-                m_pool->m_txgraph->AddDependency(/*parent=*/**piter, /*child=*/*entryptr);
-            }
-        }
-    }
-    m_dependencies_processed = true;
-    return;
- }
-
-bool CTxMemPool::ChangeSet::CheckMemPoolPolicyLimits()
-{
-    LOCK(m_pool->cs);
-    if (!m_dependencies_processed) {
-        ProcessDependencies();
-    }
-
-    return !m_pool->m_txgraph->IsOversized(TxGraph::Level::TOP);
-}
-
-std::vector<FeePerWeight> CTxMemPool::GetFeerateDiagram() const
-{
-    FeePerWeight zero{};
-    std::vector<FeePerWeight> ret;
-
-    ret.emplace_back(zero);
-
-    StartBlockBuilding();
-
-    std::vector<CTxMemPoolEntry::CTxMemPoolEntryRef> dummy;
-
-    FeePerWeight last_selection = GetBlockBuilderChunk(dummy);
-    while (last_selection != FeePerWeight{}) {
-        last_selection += ret.back();
-        ret.emplace_back(last_selection);
-        IncludeBuilderChunk();
-        last_selection = GetBlockBuilderChunk(dummy);
-    }
-    StopBlockBuilding();
-    return ret;
+    return mempool.exists(outpoint) || base->HaveCoin(outpoint);
 }

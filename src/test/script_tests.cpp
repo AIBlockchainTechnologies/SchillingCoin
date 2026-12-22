@@ -10,15 +10,15 @@
 #include "core_io.h"
 #include "key.h"
 #include "keystore.h"
+#include "main.h"
 #include "script/script.h"
 #include "script/script_error.h"
 #include "script/sign.h"
 #include "util.h"
 #include "test_schillingcoin.h"
-#include "validation.h"
 
 #if defined(HAVE_CONSENSUS_LIB)
-#include "script/schillingcoinconsensus.h"
+#include "script/bitcoinconsensus.h"
 #endif
 
 #include <fstream>
@@ -123,7 +123,7 @@ void DoTest(const CScript& scriptPubKey, const CScript& scriptSig, int flags, bo
     stream << tx2;
 
     BOOST_CHECK_MESSAGE(
-        schillingcoinconsensus_verify_script(
+        bitcoinconsensus_verify_script(
             begin_ptr(scriptPubKey),
             scriptPubKey.size(),
             (const unsigned char*)&stream[0],

@@ -5,22 +5,23 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "coincontroldialog.h"
+#include "ui_coincontroldialog.h"
+
 #include "addresstablemodel.h"
 #include "bitcoinunits.h"
-#include "coincontroldialog.h"
+#include "coincontrol.h"
 #include "guiutil.h"
 #include "init.h"
+#include "main.h"
 #include "optionsmodel.h"
 #include "policy/policy.h"
-#include "qt/schillingcoin/qtutils.h"
-#include "ui_coincontroldialog.h"
-#include "validation.h"
-#include "wallet/coincontrol.h"
-#include "wallet/fees.h"
 #include "wallet/wallet.h"
 #include "walletmodel.h"
 
-#include <boost/assign/list_of.hpp>
+#include "qt/schillingcoin/qtutils.h"
+
+#include <boost/assign/list_of.hpp> // for 'map_list_of()'
 
 #include <QApplication>
 #include <QCheckBox>
@@ -36,6 +37,7 @@ std::vector<CAmount> CoinControlDialog::payAmounts;
 int CoinControlDialog::nSplitBlockDummy;
 CCoinControl* CoinControlDialog::coinControl = new CCoinControl();
 
+
 bool CCoinControlWidgetItem::operator<(const QTreeWidgetItem &other) const {
     int column = treeWidget()->sortColumn();
     if (column == CoinControlDialog::COLUMN_AMOUNT || column == CoinControlDialog::COLUMN_DATE || column == CoinControlDialog::COLUMN_CONFIRMATIONS)
@@ -43,7 +45,10 @@ bool CCoinControlWidgetItem::operator<(const QTreeWidgetItem &other) const {
     return QTreeWidgetItem::operator<(other);
 }
 
-CoinControlDialog::CoinControlDialog(QWidget* parent, bool fMultisigEnabled) : QDialog(parent, Qt::WindowSystemMenuHint | Qt::WindowTitleHint | Qt::WindowCloseButtonHint), ui(new Ui::CoinControlDialog), model(0)
+
+CoinControlDialog::CoinControlDialog(QWidget* parent, bool fMultisigEnabled) : QDialog(parent, Qt::WindowSystemMenuHint | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
+                                                        ui(new Ui::CoinControlDialog),
+                                                        model(0)
 {
     ui->setupUi(this);
 
@@ -254,10 +259,8 @@ void CoinControlDialog::buttonToggleLockClicked()
         for (int i = 0; i < ui->treeWidget->topLevelItemCount(); i++) {
             item = ui->treeWidget->topLevelItem(i);
 
-            const COutPoint outpt(
-                Txid::FromUint256(uint256(item->text(COLUMN_TXHASH).toStdString())),
-                item->text(COLUMN_VOUT_INDEX).toUInt());
-            if (model->isLockedCoin(outpt)) {
+            COutPoint outpt(uint256(item->text(COLUMN_TXHASH).toStdString()), item->text(COLUMN_VOUT_INDEX).toUInt());
+            if (model->isLockedCoin(uint256(item->text(COLUMN_TXHASH).toStdString()), item->text(COLUMN_VOUT_INDEX).toUInt())) {
                 model->unlockCoin(outpt);
                 item->setDisabled(false);
                 // restore cold-stake snowflake icon for P2CS which were previously locked
@@ -350,9 +353,7 @@ void CoinControlDialog::lockCoin()
     if (contextMenuItem->checkState(COLUMN_CHECKBOX) == Qt::Checked)
         contextMenuItem->setCheckState(COLUMN_CHECKBOX, Qt::Unchecked);
 
-    COutPoint outpt(
-        Txid::FromUint256(uint256(contextMenuItem->text(COLUMN_TXHASH).toStdString())),
-        contextMenuItem->text(COLUMN_VOUT_INDEX).toUInt());
+    COutPoint outpt(uint256(contextMenuItem->text(COLUMN_TXHASH).toStdString()), contextMenuItem->text(COLUMN_VOUT_INDEX).toUInt());
     model->lockCoin(outpt);
     contextMenuItem->setDisabled(true);
     contextMenuItem->setIcon(COLUMN_CHECKBOX, QIcon(":/icons/lock_closed"));
@@ -362,9 +363,7 @@ void CoinControlDialog::lockCoin()
 // context menu action: unlock coin
 void CoinControlDialog::unlockCoin()
 {
-    COutPoint outpt(
-        Txid::FromUint256(uint256(contextMenuItem->text(COLUMN_TXHASH).toStdString())),
-        contextMenuItem->text(COLUMN_VOUT_INDEX).toUInt());
+    COutPoint outpt(uint256(contextMenuItem->text(COLUMN_TXHASH).toStdString()), contextMenuItem->text(COLUMN_VOUT_INDEX).toUInt());
     model->unlockCoin(outpt);
     contextMenuItem->setDisabled(false);
     // restore cold-stake snowflake icon for P2CS which were previously locked
@@ -470,9 +469,7 @@ void CoinControlDialog::viewItemChanged(QTreeWidgetItem* item, int column)
 {
     if (column == COLUMN_CHECKBOX && item->text(COLUMN_TXHASH).length() == 64) // transaction hash is 64 characters (this means its a child node, so its not a parent node in tree mode)
     {
-        COutPoint outpt(
-            Txid::FromUint256(uint256(item->text(COLUMN_TXHASH).toStdString())),
-            item->text(COLUMN_VOUT_INDEX).toUInt());
+        COutPoint outpt(uint256(item->text(COLUMN_TXHASH).toStdString()), item->text(COLUMN_VOUT_INDEX).toUInt());
 
         if (item->checkState(COLUMN_CHECKBOX) == Qt::Unchecked)
             coinControl->UnSelect(outpt);
@@ -545,8 +542,9 @@ void CoinControlDialog::updateDialogLabels()
         return;
     }
 
-    const std::vector<COutPoint> vCoinControl{coinControl->ListSelected()};
+    std::vector<COutPoint> vCoinControl;
     std::vector<COutput> vOutputs;
+    coinControl->ListSelected(vCoinControl);
     model->getOutputs(vCoinControl, vOutputs);
 
     CAmount nAmount = 0;
@@ -603,8 +601,9 @@ void CoinControlDialog::updateLabels(WalletModel* model, QDialog* dialog)
     int nQuantityUncompressed = 0;
     bool fAllowFree = false;
 
-    const std::vector<COutPoint> vCoinControl{coinControl->ListSelected()};
+    std::vector<COutPoint> vCoinControl;
     std::vector<COutput> vOutputs;
+    coinControl->ListSelected(vCoinControl);
     model->getOutputs(vCoinControl, vOutputs);
 
     for (const COutput& out : vOutputs) {
@@ -642,13 +641,18 @@ void CoinControlDialog::updateLabels(WalletModel* model, QDialog* dialog)
                        : 2) * 34) +
                  10;
 
+        double mempoolEstimatePriority = mempool.estimatePriority(nTxConfirmTarget);
         dPriority = dPriorityInputs /
                     (nBytes - nBytesInputs + (nQuantityUncompressed * 29));
-        sPriorityLabel = CoinControlDialog::getPriorityLabel(dPriority, 0);
+        sPriorityLabel = CoinControlDialog::getPriorityLabel(dPriority, mempoolEstimatePriority);
 
-        nPayFee = GetMinimumFee(nBytes, nTxConfirmTarget, mempool);
+        nPayFee = CWallet::GetMinimumFee(nBytes, nTxConfirmTarget, mempool);
 
-        fAllowFree = AllowFree(dPriority);
+        double dPriorityNeeded = mempoolEstimatePriority;
+        if (dPriorityNeeded <= 0)
+            dPriorityNeeded = AllowFreeThreshold();
+
+        fAllowFree = (dPriority >= dPriorityNeeded);
 
         if (fSendFreeTransactions)
             if (fAllowFree && nBytes <= MAX_FREE_TRANSACTION_CREATE_SIZE)
@@ -770,6 +774,7 @@ void CoinControlDialog::updateView()
     QFlags<Qt::ItemFlag> flgTristate = Qt::ItemIsSelectable | Qt::ItemIsEnabled | Qt::ItemIsUserCheckable | Qt::ItemIsTristate;
 
     int nDisplayUnit = model->getOptionsModel()->getDisplayUnit();
+//    double mempoolEstimatePriority = mempool.estimatePriority(nTxConfirmTarget);
 
     std::map<QString, std::vector<COutput>> mapCoins;
     model->listCoins(mapCoins);
@@ -914,15 +919,15 @@ void CoinControlDialog::updateView()
             }
 
             // disable locked coins
-            const COutPoint outpt(Txid::FromUint256(txhash), out.i);
-            if (model->isLockedCoin(outpt)) {
+            if (model->isLockedCoin(txhash, out.i)) {
+                COutPoint outpt(txhash, out.i);
                 coinControl->UnSelect(outpt); // just to be sure
                 itemOutput->setDisabled(true);
                 itemOutput->setIcon(COLUMN_CHECKBOX, QIcon(":/icons/lock_closed"));
             }
 
             // set checkbox
-            if (coinControl->IsSelected(COutPoint(Txid::FromUint256(txhash), out.i)))
+            if (coinControl->IsSelected(txhash, out.i))
                 itemOutput->setCheckState(COLUMN_CHECKBOX, Qt::Checked);
         }
 

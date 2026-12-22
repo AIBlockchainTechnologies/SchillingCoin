@@ -64,12 +64,12 @@ public:
     {
     }
 
-    SERIALIZE_METHODS(CReadWriteManyTest, obj)
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
     {
-        READWRITE(
-            obj.first,
-            obj.second,
-            obj.third);
+        READWRITEMANY(first, second, third);
     }
 
     bool operator==(const CReadWriteManyTest& other) const
@@ -87,7 +87,7 @@ BOOST_AUTO_TEST_CASE(serialize_many)
     const std::string third = "SCH";
 
     CDataStream manyStream(SER_DISK, 0);
-    SerializeMany(manyStream, first, second, third);
+    SerializeMany(manyStream, SER_DISK, 0, first, second, third);
 
     CDataStream legacyStream(SER_DISK, 0);
     legacyStream << first << second << third;
@@ -108,6 +108,8 @@ BOOST_AUTO_TEST_CASE(serialize_many)
 
     UnserializeMany(
         manyStream,
+        SER_DISK,
+        0,
         firstOut,
         secondOut,
         thirdOut);
@@ -300,141 +302,6 @@ BOOST_AUTO_TEST_CASE(insert_delete)
     CSerializeData d;
     ss.GetAndClear(d);
     BOOST_CHECK_EQUAL(ss.size(), 0);
-}
-
-BOOST_AUTO_TEST_CASE(dip0002_transaction_serialization)
-{
-    {
-        CMutableTransaction tx;
-        tx.nVersion = 1;
-        tx.nType = TRANSACTION_NORMAL;
-
-        CDataStream stream(SER_NETWORK, PROTOCOL_VERSION);
-        stream << tx;
-
-        const std::vector<unsigned char> expected = {
-            0x01, 0x00, 0x00, 0x00,
-            0x00,
-            0x00,
-            0x00, 0x00, 0x00, 0x00
-        };
-
-        const std::vector<unsigned char> serialized(
-            stream.begin(),
-            stream.end());
-
-        BOOST_CHECK(serialized == expected);
-
-        CMutableTransaction decoded;
-        stream >> decoded;
-
-        BOOST_CHECK_EQUAL(decoded.nVersion, 1);
-        BOOST_CHECK_EQUAL(decoded.nType, TRANSACTION_NORMAL);
-        BOOST_CHECK(decoded.vExtraPayload.empty());
-        BOOST_CHECK(stream.empty());
-    }
-
-    {
-        CMutableTransaction tx;
-        tx.nVersion = CTransaction::SPECIAL_VERSION;
-        tx.nType = TRANSACTION_NORMAL;
-
-        CDataStream stream(SER_NETWORK, PROTOCOL_VERSION);
-        stream << tx;
-
-        const std::vector<unsigned char> expected = {
-            0x03, 0x00, 0x00, 0x00,
-            0x00,
-            0x00,
-            0x00, 0x00, 0x00, 0x00
-        };
-
-        const std::vector<unsigned char> serialized(
-            stream.begin(),
-            stream.end());
-
-        BOOST_CHECK(serialized == expected);
-
-        CMutableTransaction decoded;
-        stream >> decoded;
-
-        BOOST_CHECK_EQUAL(
-            decoded.nVersion,
-            CTransaction::SPECIAL_VERSION);
-        BOOST_CHECK_EQUAL(decoded.nType, TRANSACTION_NORMAL);
-        BOOST_CHECK(decoded.vExtraPayload.empty());
-        BOOST_CHECK(stream.empty());
-    }
-
-    {
-        CMutableTransaction tx;
-        tx.nVersion = CTransaction::SPECIAL_VERSION;
-        tx.nType = 1;
-        tx.vExtraPayload = {0x00};
-
-        CDataStream stream(SER_NETWORK, PROTOCOL_VERSION);
-        stream << tx;
-
-        const std::vector<unsigned char> expected = {
-            0x03, 0x00, 0x01, 0x00,
-            0x00,
-            0x00,
-            0x00, 0x00, 0x00, 0x00,
-            0x01,
-            0x00
-        };
-
-        const std::vector<unsigned char> serialized(
-            stream.begin(),
-            stream.end());
-
-        BOOST_CHECK(serialized == expected);
-
-        CMutableTransaction decoded;
-        stream >> decoded;
-
-        BOOST_CHECK_EQUAL(
-            decoded.nVersion,
-            CTransaction::SPECIAL_VERSION);
-        BOOST_CHECK_EQUAL(decoded.nType, 1);
-        BOOST_REQUIRE_EQUAL(decoded.vExtraPayload.size(), 1);
-        BOOST_CHECK_EQUAL(decoded.vExtraPayload[0], 0x00);
-        BOOST_CHECK(stream.empty());
-    }
-
-    {
-        CMutableTransaction tx;
-        tx.nVersion = CTransaction::SPECIAL_VERSION;
-        tx.nType = TRANSACTION_NORMAL;
-        tx.vExtraPayload = {0x01, 0x02, 0x03};
-
-        CDataStream stream(SER_NETWORK, PROTOCOL_VERSION);
-        stream << tx;
-
-        const std::vector<unsigned char> expected = {
-            0x03, 0x00, 0x00, 0x00,
-            0x00,
-            0x00,
-            0x00, 0x00, 0x00, 0x00
-        };
-
-        const std::vector<unsigned char> serialized(
-            stream.begin(),
-            stream.end());
-
-        BOOST_CHECK(serialized == expected);
-
-        CMutableTransaction decoded;
-        decoded.vExtraPayload = {0xff};
-        stream >> decoded;
-
-        BOOST_CHECK_EQUAL(
-            decoded.nVersion,
-            CTransaction::SPECIAL_VERSION);
-        BOOST_CHECK_EQUAL(decoded.nType, TRANSACTION_NORMAL);
-        BOOST_CHECK(decoded.vExtraPayload.empty());
-        BOOST_CHECK(stream.empty());
-    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

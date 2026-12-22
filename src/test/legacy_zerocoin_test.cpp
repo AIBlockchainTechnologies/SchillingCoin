@@ -10,11 +10,11 @@
 #define BOOST_TEST_MODULE Zerocoin Test Suite
 #define BOOST_TEST_MAIN
 
-#include "consensus/amount.h"
-#include "chainparams.h"
-#include "txdb.h"
 #include "stubs/legacy_zerocoin_consensus.h"
-#include "validation.h"
+#include "amount.h"
+#include "chainparams.h"
+#include "main.h"
+#include "txdb.h"
 
 #include <boost/test/unit_test.hpp>
 #include <iostream>

@@ -8,16 +8,10 @@
 #ifndef SCHILLINGCOIN_TXDB_H
 #define SCHILLINGCOIN_TXDB_H
 
-#include <coins.h>
-#include <dbwrapper.h>
-#include <kernel/cs_main.h>
-#include <sync.h>
-#include <util/fs.h>
+#include "dbwrapper.h"
+#include "main.h"
 
-#include <functional>
 #include <map>
-#include <memory>
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,59 +19,59 @@
 #include <boost/scoped_ptr.hpp>
 
 class Coin;
-class CBlockFileInfo;
-class CBlockIndex;
-class CDiskBlockIndex;
 class CCoinsViewCursor;
 class CCoinsViewDBCursor;
 class uint256;
 
-namespace Consensus {
-struct Params;
-};
-
 //! -dbcache default (MiB)
 static const int64_t nDefaultDbCache = 100;
-//! -dbbatchsize default (bytes)
-static const int64_t nDefaultDbBatchSize = 16 << 20;
 //! max. -dbcache in (MiB)
 static const int64_t nMaxDbCache = sizeof(void*) > 4 ? 4096 : 1024;
 //! min. -dbcache in (MiB)
 static const int64_t nMinDbCache = 4;
 
-class CCoinsViewDB final : public CCoinsView
+struct CDiskTxPos : public CDiskBlockPos {
+    unsigned int nTxOffset; // after header
+
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
+    {
+        READWRITE(*(CDiskBlockPos*)this);
+        READWRITE(VARINT(nTxOffset));
+    }
+
+    CDiskTxPos(const CDiskBlockPos& blockIn, unsigned int nTxOffsetIn) : CDiskBlockPos(blockIn.nFile, blockIn.nPos), nTxOffset(nTxOffsetIn)
+    {
+    }
+
+    CDiskTxPos()
+    {
+        SetNull();
+    }
+
+    void SetNull()
+    {
+        CDiskBlockPos::SetNull();
+        nTxOffset = 0;
+    }
+};
+
+class CCoinsViewDB : public CCoinsView
 {
 protected:
-    std::unique_ptr<CDBWrapper> m_db;
-    fs::path m_ldb_path;
-    bool m_is_memory;
+    CDBWrapper db;
 
 public:
-    /**
-     * @param[in] ldb_path Location in the filesystem where LevelDB data will be stored.
-     */
-    explicit CCoinsViewDB(
-        fs::path ldb_path,
-        size_t cache_size_bytes,
-        bool in_memory,
-        bool should_wipe);
+    CCoinsViewDB(size_t nCacheSize, bool fMemory = false, bool fWipe = false);
 
     bool GetCoin(const COutPoint& outpoint, Coin& coin) const override;
     bool HaveCoin(const COutPoint& outpoint) const override;
     uint256 GetBestBlock() const override;
-    std::vector<uint256> GetHeadBlocks() const override;
     bool BatchWrite(CCoinsMap& mapCoins, const uint256& hashBlock) override;
     CCoinsViewCursor* Cursor() const override;
     size_t EstimateSize() const override;
-
-    //! Dynamically alter the underlying LevelDB cache size.
-    void ResizeCache(size_t new_cache_size) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
-
-    //! Return the filesystem path to on-disk storage, or std::nullopt for an in-memory database.
-    std::optional<fs::path> StoragePath() const
-    {
-        return m_db->StoragePath();
-    }
 };
 
 /** Specialization of CCoinsViewCursor to iterate over a CCoinsViewDB */
@@ -88,6 +82,8 @@ public:
 
     bool GetKey(COutPoint& key) const override;
     bool GetValue(Coin& coin) const override;
+    unsigned int GetValueSize() const override;
+
     bool Valid() const override;
     void Next() override;
 
@@ -101,7 +97,7 @@ private:
     }
 
     boost::scoped_ptr<CDBIterator> pcursor;
-    std::pair<uint8_t, COutPoint> keyTmp;
+    std::pair<char, COutPoint> keyTmp;
 
     friend class CCoinsViewDB;
 };
@@ -123,12 +119,13 @@ public:
     bool ReadLastBlockFile(int& nFile);
     bool WriteReindexing(bool fReindex);
     bool ReadReindexing(bool& fReindex);
+    bool ReadTxIndex(const uint256& txid, CDiskTxPos& pos);
+    bool WriteTxIndex(const std::vector<std::pair<uint256, CDiskTxPos> >& list);
     bool WriteFlag(const std::string& name, bool fValue);
     bool ReadFlag(const std::string& name, bool& fValue);
     bool WriteInt(const std::string& name, int nValue);
     bool ReadInt(const std::string& name, int& nValue);
-    bool LoadBlockIndexGuts(const Consensus::Params& consensusParams, std::function<CBlockIndex*(const uint256&)> insertBlockIndex)
-        EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    bool LoadBlockIndexGuts();
 };
 
 #endif // SCHILLINGCOIN_TXDB_H

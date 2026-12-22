@@ -5,10 +5,11 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include "chainparams.h"
 #include "checkpoints.h"
+
+#include "chainparams.h"
+#include "main.h"
 #include "uint256.h"
-#include "validation.h"
 
 #include <stdint.h>
 
@@ -79,6 +80,25 @@ int GetTotalBlocksEstimate()
     const MapCheckpoints& checkpoints = *Params().Checkpoints().mapCheckpoints;
 
     return checkpoints.rbegin()->first;
+}
+
+CBlockIndex* GetLastCheckpoint()
+{
+    if (!fEnabled)
+        return nullptr;
+
+    const MapCheckpoints& checkpoints = *Params().Checkpoints().mapCheckpoints;
+
+    for (MapCheckpoints::const_reverse_iterator it = checkpoints.rbegin();
+         it != checkpoints.rend();
+         ++it) {
+        const uint256& hash = it->second;
+        BlockMap::const_iterator t = mapBlockIndex.find(hash);
+        if (t != mapBlockIndex.end())
+            return t->second;
+    }
+
+    return nullptr;
 }
 
 } // namespace Checkpoints

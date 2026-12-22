@@ -3,39 +3,45 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SCHILLINGCOIN_QT_WALLETMODELTRANSACTION_H
-#define SCHILLINGCOIN_QT_WALLETMODELTRANSACTION_H
+#ifndef BITCOIN_QT_WALLETMODELTRANSACTION_H
+#define BITCOIN_QT_WALLETMODELTRANSACTION_H
 
-#include "consensus/amount.h"
-#include "primitives/transaction.h"
+#include "amount.h"
 #include "walletmodel.h"
 
 #include <QObject>
 #include <vector>
 
 class SendCoinsRecipient;
+class CReserveKey;
+class CWallet;
+class CWalletTx;
 
 /** Data model for a walletmodel transaction. */
 class WalletModelTransaction
 {
 public:
     explicit WalletModelTransaction(const std::vector<SendCoinsRecipient>& recipients);
+    ~WalletModelTransaction();
 
-    std::vector<SendCoinsRecipient> getRecipients() const;
+    std::vector<SendCoinsRecipient> getRecipients();
 
-    CTransactionRef& getWtx();
-    void setWtx(const CTransactionRef& newTx);
+    CWalletTx* getTransaction();
     unsigned int getTransactionSize();
 
     void setTransactionFee(const CAmount& newFee);
-    CAmount getTransactionFee() const;
+    CAmount getTransactionFee();
 
-    CAmount getTotalTransactionAmount() const;
+    CAmount getTotalTransactionAmount();
+
+    void newPossibleKeyChange(CWallet* wallet);
+    CReserveKey* getPossibleKeyChange();
 
 private:
     const std::vector<SendCoinsRecipient> recipients;
-    CTransactionRef wtx;
-    CAmount fee{0};
+    CWalletTx* walletTransaction;
+    CReserveKey* keyChange;
+    CAmount fee;
 };
 
-#endif // SCHILLINGCOIN_QT_WALLETMODELTRANSACTION_H
+#endif // BITCOIN_QT_WALLETMODELTRANSACTION_H

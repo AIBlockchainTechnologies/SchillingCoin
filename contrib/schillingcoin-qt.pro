@@ -56,9 +56,11 @@ INCLUDEPATH += . \
                src/secp256k1/src/java
 
 # Input
-HEADERS += src/addrman.h \
+HEADERS += src/activemasternode.h \
+           src/addrman.h \
            src/alert.h \
            src/allocators.h \
+           src/amount.h \
            src/arith_uint256.h \
            src/base58.h \
            src/bloom.h \
@@ -69,12 +71,67 @@ HEADERS += src/addrman.h \
            src/checkpoints.h \
            src/checkqueue.h \
            src/clientversion.h \
+           src/coincontrol.h \
            src/coins.h \
-           src/consensus/amount.h \
            src/compat.h \
            src/compressor.h \
            src/core_io.h \
            src/crypter.h \
+           src/dbwrapper.h \
+           src/obfuscation-relay.h \
+           src/obfuscation.h \
+           src/schillingcoin-config.h \
+           src/db.h \
+           src/eccryptoverify.h \
+           src/ecwrapper.h \
+           src/hash.h \
+           src/init.h \
+           src/keepass.h \
+           src/key.h \
+           src/keystore.h \
+           src/limitedmap.h \
+           src/main.h \
+           src/masternode-payments.h \
+           src/masternode-sync.h \
+           src/masternode.h \
+           src/masternodeconfig.h \
+           src/masternodeman.h \
+           src/merkleblock.h \
+           src/miner.h \
+           src/mruset.h \
+           src/net.h \
+           src/netbase.h \
+           src/noui.h \
+           src/optional.h \
+           src/operationresult.h \
+           src/pow.h \
+           src/protocol.h \
+           src/pubkey.h \
+           src/random.h \
+           src/rpcclient.h \
+           src/rpcprotocol.h \
+           src/rpcserver.h \
+           src/serialize.h \
+           src/stubs/legacy_spork.h \
+           src/streams.h \
+           src/sync.h \
+           src/threadsafety.h \
+           src/timedata.h \
+           src/tinyformat.h \
+           src/txdb.h \
+           src/txmempool.h \
+           src/ui_interface.h \
+           src/uint256.h \
+           src/undo.h \
+           src/util.h \
+           src/util/system.h \
+           src/utilmoneystr.h \
+           src/utilstrencodings.h \
+           src/utiltime.h \
+           src/version.h \
+           src/wallet.h \
+           src/wallet_ismine.h \
+           src/walletdb.h \
            src/compat/sanity.h \
            src/config/schillingcoin-config.h \
            src/crypto/common.h \
@@ -97,12 +154,6 @@ HEADERS += src/addrman.h \
            src/crypto/sph_simd.h \
            src/crypto/sph_skein.h \
            src/crypto/sph_types.h \
-           src/dbwrapper.h \
-           src/db.h \
-           src/eccryptoverify.h \
-           src/ecwrapper.h \
-           src/hash.h \
-           src/init.h \
            src/json/json_spirit.h \
            src/json/json_spirit_error_position.h \
            src/json/json_spirit_reader.h \
@@ -112,43 +163,6 @@ HEADERS += src/addrman.h \
            src/json/json_spirit_value.h \
            src/json/json_spirit_writer.h \
            src/json/json_spirit_writer_template.h \
-           src/keepass.h \
-           src/key.h \
-           src/keystore.h \
-           src/limitedmap.h \
-           src/masternode-payments.h \
-           src/merkleblock.h \
-           src/mruset.h \
-           src/net.h \
-           src/netbase.h \
-           src/node/miner.h \
-           src/noui.h \
-           src/optional.h \
-           src/operationresult.h \
-           src/pow.h \
-           src/protocol.h \
-           src/pubkey.h \
-           src/random.h \
-           src/rpcclient.h \
-           src/rpcprotocol.h \
-           src/rpcserver.h \
-           src/serialize.h \
-           src/streams.h \
-           src/sync.h \
-           src/threadsafety.h \
-           src/timedata.h \
-           src/tinyformat.h \
-           src/txdb.h \
-           src/txmempool.h \
-           src/ui_interface.h \
-           src/uint256.h \
-           src/undo.h \
-           src/util.h \
-           src/util/system.h \
-           src/utilmoneystr.h \
-           src/utilstrencodings.h \
-           src/utiltime.h \
-           src/version.h \
            src/obj/build.h \
            src/primitives/block.h \
            src/primitives/transaction.h \
@@ -200,8 +214,7 @@ HEADERS += src/addrman.h \
            src/qt/walletmodeltransaction.h \
            src/qt/walletview.h \
            src/qt/winshutdownmonitor.h \
-           src/schillingcoin-config.h \
-           src/script/schillingcoinconsensus.h \
+           src/script/bitcoinconsensus.h \
            src/script/interpreter.h \
            src/script/script.h \
            src/script/script_error.h \
@@ -314,17 +327,13 @@ HEADERS += src/addrman.h \
            src/leveldb/include/leveldb/table_builder.h \
            src/leveldb/include/leveldb/write_batch.h \
            src/leveldb/port/win/stdint.h \
-           src/secp256k1/src/java/org_schillingcoin_NativeSecp256k1.h \
+           src/secp256k1/src/java/org_bitcoin_NativeSecp256k1.h \
            src/crypto/aes_helper.c \
            src/qt/schillingcoin.moc \
            src/qt/intro.moc \
            src/qt/overviewpage.moc \
            src/qt/rpcconsole.moc \
            src/secp256k1/src/secp256k1.c
-           src/wallet.h \
-           src/wallet/coincontrol.h \
-           src/wallet_ismine.h \
-           src/walletdb.h \
 FORMS += src/qt/forms/addressbookpage.ui \
          src/qt/forms/askpassphrasedialog.ui \
          src/qt/forms/coincontroldialog.ui \
@@ -342,9 +351,11 @@ FORMS += src/qt/forms/addressbookpage.ui \
          src/qt/forms/sendcoinsentry.ui \
          src/qt/forms/signverifymessagedialog.ui \
          src/qt/forms/transactiondescdialog.ui
-SOURCES += src/addrman.cpp \
+SOURCES += src/activemasternode.cpp \
+           src/addrman.cpp \
            src/alert.cpp \
            src/allocators.cpp \
+           src/amount.cpp \
            src/arith_uint256.cpp \
            src/base58.cpp \
            src/bloom.cpp \
@@ -373,12 +384,17 @@ SOURCES += src/addrman.cpp \
            src/keepass.cpp \
            src/key.cpp \
            src/keystore.cpp \
+           src/main.cpp \
            src/masternode-payments.cpp \
+           src/masternode-sync.cpp \
+           src/masternode.cpp \
+           src/masternodeconfig.cpp \
+           src/masternodeman.cpp \
            src/merkleblock.cpp \
+           src/miner.cpp \
            src/net.cpp \
            src/netaddress.cpp \
            src/netbase.cpp \
-           src/node/miner.cpp \
            src/noui.cpp \
            src/pow.cpp \
            src/protocol.cpp \
@@ -396,6 +412,7 @@ SOURCES += src/addrman.cpp \
            src/rpcrawtransaction.cpp \
            src/rpcserver.cpp \
            src/rpcwallet.cpp \
+           src/stubs/legacy_spork.cpp \
            src/sync.cpp \
            src/timedata.cpp \
            src/txdb.cpp \
@@ -484,7 +501,7 @@ SOURCES += src/addrman.cpp \
            src/qt/walletmodeltransaction.cpp \
            src/qt/walletview.cpp \
            src/qt/winshutdownmonitor.cpp \
-           src/script/schillingcoinconsensus.cpp \
+           src/script/bitcoinconsensus.cpp \
            src/script/interpreter.cpp \
            src/script/script.cpp \
            src/script/script_error.cpp \
@@ -616,7 +633,7 @@ SOURCES += src/addrman.cpp \
            src/leveldb/doc/bench/db_bench_tree_db.cc \
            src/leveldb/helpers/memenv/memenv.cc \
            src/leveldb/helpers/memenv/memenv_test.cc \
-           src/secp256k1/src/java/org_schillingcoin_NativeSecp256k1.c
+           src/secp256k1/src/java/org_bitcoin_NativeSecp256k1.c
 RESOURCES += src/qt/schillingcoin.qrc src/qt/schillingcoin_locale.qrc
 
 TRANSLATIONS += src/qt/locale/schillingcoin_bg.ts \

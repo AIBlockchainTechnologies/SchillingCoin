@@ -10,8 +10,11 @@
 
 #include "chain.h"
 #include "hash.h"
+#include "main.h"
 #include "tinyformat.h"
 #include "utilstrencodings.h"
+
+extern bool GetTransaction(const uint256 &hash, CTransaction &txOut, uint256 &hashBlock, bool fAllowSlow);
 
 std::string COutPoint::ToString() const
 {
@@ -23,6 +26,11 @@ std::string COutPoint::ToStringShort() const
     return strprintf("%s-%u", hash.ToString().substr(0,64), n);
 }
 
+uint256 COutPoint::GetHash()
+{
+    return Hash(BEGIN(hash), END(hash), BEGIN(n), END(n));
+}
+
 CTxIn::CTxIn(COutPoint prevoutIn, CScript scriptSigIn, uint32_t nSequenceIn)
 {
     prevout = prevoutIn;
@@ -30,7 +38,7 @@ CTxIn::CTxIn(COutPoint prevoutIn, CScript scriptSigIn, uint32_t nSequenceIn)
     nSequence = nSequenceIn;
 }
 
-CTxIn::CTxIn(Txid hashPrevTx, uint32_t nOut, CScript scriptSigIn, uint32_t nSequenceIn)
+CTxIn::CTxIn(uint256 hashPrevTx, uint32_t nOut, CScript scriptSigIn, uint32_t nSequenceIn)
 {
     prevout = COutPoint(hashPrevTx, nOut);
     scriptSig = scriptSigIn;
@@ -99,31 +107,28 @@ std::string CTxOut::ToString() const
 }
 
 const int32_t CTransaction::CURRENT_VERSION;
-const int32_t CTransaction::SPECIAL_VERSION;
 
-CMutableTransaction::CMutableTransaction() : nVersion(CTransaction::CURRENT_VERSION), nType(TRANSACTION_NORMAL), nLockTime(0)
+CMutableTransaction::CMutableTransaction() : nVersion(CTransaction::CURRENT_VERSION), nLockTime(0)
 {
 }
 
-CMutableTransaction::CMutableTransaction(const CTransaction& tx) : nVersion(tx.nVersion), nType(tx.nType), vin(tx.vin), vout(tx.vout), nLockTime(tx.nLockTime), vExtraPayload(tx.vExtraPayload)
+CMutableTransaction::CMutableTransaction(const CTransaction& tx) : nVersion(tx.nVersion), vin(tx.vin), vout(tx.vout), nLockTime(tx.nLockTime)
 {
 }
 
-Txid CMutableTransaction::GetHash() const
+uint256 CMutableTransaction::GetHash() const
 {
-    return Txid::FromUint256((HashWriter{} << TX_NO_WITNESS(*this)).GetHash());
+    return SerializeHash(*this);
 }
 
 std::string CMutableTransaction::ToString() const
 {
     std::string str;
-    str += strprintf("CMutableTransaction(ver=%d, type=%u, vin.size=%u, vout.size=%u, nLockTime=%u, vExtraPayload.size=%u)\n",
+    str += strprintf("CMutableTransaction(ver=%d, vin.size=%u, vout.size=%u, nLockTime=%u)\n",
         nVersion,
-        nType,
         vin.size(),
         vout.size(),
-        nLockTime,
-        static_cast<unsigned int>(vExtraPayload.size()));
+        nLockTime);
     for (unsigned int i = 0; i < vin.size(); i++)
         str += "    " + vin[i].ToString() + "\n";
     for (unsigned int i = 0; i < vout.size(); i++)
@@ -131,50 +136,19 @@ std::string CMutableTransaction::ToString() const
     return str;
 }
 
-bool CTransaction::ComputeHasWitness() const
+void CTransaction::UpdateHash() const
 {
-    return std::any_of(vin.begin(), vin.end(), [](const auto& input) {
-        return !input.scriptWitness.IsNull();
-    });
+    *const_cast<uint256*>(&hash) = SerializeHash(*this);
 }
 
-Txid CTransaction::ComputeHash() const
+CTransaction::CTransaction() : nVersion(CTransaction::CURRENT_VERSION), vin(), vout(), nLockTime(0)
 {
-    return Txid::FromUint256((HashWriter{} << TX_NO_WITNESS(*this)).GetHash());
+    UpdateHash();
 }
 
-Wtxid CTransaction::ComputeWitnessHash() const
+CTransaction::CTransaction(const CMutableTransaction &tx) : nVersion(tx.nVersion), vin(tx.vin), vout(tx.vout), nLockTime(tx.nLockTime)
 {
-    if (!HasWitness()) {
-        return Wtxid::FromUint256(hash.ToUint256());
-    }
-    return Wtxid::FromUint256((HashWriter{} << TX_WITH_WITNESS(*this)).GetHash());
-}
-
-CTransaction::CTransaction()
-    : nVersion(CTransaction::CURRENT_VERSION),
-      nType(TRANSACTION_NORMAL),
-      vin(),
-      vout(),
-      nLockTime(0),
-      vExtraPayload(),
-      m_has_witness{ComputeHasWitness()},
-      hash{ComputeHash()},
-      m_witness_hash{ComputeWitnessHash()}
-{
-}
-
-CTransaction::CTransaction(const CMutableTransaction& tx)
-    : nVersion(tx.nVersion),
-      nType(tx.nType),
-      vin(tx.vin),
-      vout(tx.vout),
-      nLockTime(tx.nLockTime),
-      vExtraPayload(tx.vExtraPayload),
-      m_has_witness{ComputeHasWitness()},
-      hash{ComputeHash()},
-      m_witness_hash{ComputeWitnessHash()}
-{
+    UpdateHash();
 }
 
 bool CTransaction::HasZerocoinSpendInputs() const
@@ -350,14 +324,12 @@ unsigned int CTransaction::GetTotalSize() const
 std::string CTransaction::ToString() const
 {
     std::string str;
-    str += strprintf("CTransaction(hash=%s, ver=%d, type=%u, vin.size=%u, vout.size=%u, nLockTime=%u, vExtraPayload.size=%u)\n",
+    str += strprintf("CTransaction(hash=%s, ver=%d, vin.size=%u, vout.size=%u, nLockTime=%u)\n",
         GetHash().ToString().substr(0,10),
         nVersion,
-        nType,
         vin.size(),
         vout.size(),
-        nLockTime,
-        static_cast<unsigned int>(vExtraPayload.size()));
+        nLockTime);
     for (unsigned int i = 0; i < vin.size(); i++)
         str += "    " + vin[i].ToString() + "\n";
     for (unsigned int i = 0; i < vout.size(); i++)

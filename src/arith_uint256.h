@@ -6,9 +6,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SCHILLINGCOIN_ARITH_UINT256_H
-#define SCHILLINGCOIN_ARITH_UINT256_H
+#ifndef SchillingCoin_ARITH_UINT256_H
+#define SchillingCoin_ARITH_UINT256_H
 
+#include "blob_uint256.h"
 #include <assert.h>
 #include <cstring>
 #include <stdexcept>
@@ -16,6 +17,8 @@
 #include <string>
 #include <vector>
 
+class blob_uint512;
+class blob_uint256;
 class uint256;
 class uint512;
 
@@ -295,6 +298,23 @@ public:
         return pn[0] | (uint64_t)pn[1] << 32;
     }
 
+    unsigned int GetSerializeSize(int nType, int nVersion) const
+    {
+        return sizeof(pn);
+    }
+
+    template <typename Stream>
+    void Serialize(Stream& s, int nType, int nVersion) const
+    {
+        s.write((char*)pn, sizeof(pn));
+    }
+
+    template <typename Stream>
+    void Unserialize(Stream& s, int nType, int nVersion)
+    {
+        s.read((char*)pn, sizeof(pn));
+    }
+
     // Temporary for migration to opaque uint160/256
     uint64_t GetCheapHash() const
     {
@@ -356,9 +376,6 @@ public:
     arith_uint256& SetCompact(uint32_t nCompact, bool* pfNegative = NULL, bool* pfOverflow = NULL);
     uint32_t GetCompact(bool fNegative = false) const;
     uint32_t Get32(int n = 0) const { return pn[2 * n]; }
-
-    friend arith_uint256 UintToArith256(const uint256& a);
-    friend uint256 ArithToUint256(const arith_uint256& a);
 };
 
 /** 512-bit unsigned big integer. */
@@ -371,18 +388,12 @@ public:
     explicit arith_uint512(const std::string& str) : base_uint<512>(str) {}
     explicit arith_uint512(const std::vector<unsigned char>& vch) : base_uint<512>(vch) {}
 
-    uint256 trim256() const;
-
-    friend arith_uint512 UintToArith512(const uint512& a);
-    friend uint512 ArithToUint512(const arith_uint512& a);
+    // friend arith_uint512 UintToArith512(const blob_uint512& a);
+    // friend blob_uint512 ArithToUint512(const arith_uint512& a);
 };
 
-uint256 ArithToUint256(const arith_uint256& a);
-arith_uint256 UintToArith256(const uint256& a);
-uint512 ArithToUint512(const arith_uint512& a);
-arith_uint512 UintToArith512(const uint512& a);
+/** Old classes definitions */
 
-const arith_uint256 ARITH_UINT256_ZERO = arith_uint256();
-const arith_uint256 ARITH_UINT256_ONE = arith_uint256(1);
+/** End classes definitions */
 
-#endif // SCHILLINGCOIN_ARITH_UINT256_H
+#endif // SchillingCoin_ARITH_UINT256_H

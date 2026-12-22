@@ -5,9 +5,9 @@
 
 #include "chainparams.h"
 #include "crypto/common.h"
+#include "main.h"
 #include "util.h"
 #include "util/string.h"
-#include "validation.h"
 #include "zmqpublishnotifier.h"
 
 static std::multimap<std::string, CZMQAbstractPublishNotifier*> mapPublishNotifiers;
@@ -202,7 +202,7 @@ bool CZMQPublishRawTransactionNotifier::NotifyTransaction(const CTransaction &tr
     uint256 hash = transaction.GetHash();
     LogPrint(BCLog::ZMQ, "zmq: Publish rawtx %s\n", hash.GetHex());
     CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
-    ss << TX_WITH_WITNESS(transaction);
+    ss << transaction;
     return SendMessage(MSG_RAWTX, &(*ss.begin()), ss.size());
 }
 
@@ -211,6 +211,6 @@ bool CZMQPublishRawTransactionLockNotifier::NotifyTransactionLock(const CTransac
     uint256 hash = transaction.GetHash();
     LogPrint(BCLog::ZMQ, "zmq: Publish rawtxlock %s\n", hash.GetHex());
     CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
-    ss << TX_WITH_WITNESS(transaction);
+    ss << transaction;
     return SendMessage(MSG_RAWTXLOCK, &(*ss.begin()), ss.size());
 }

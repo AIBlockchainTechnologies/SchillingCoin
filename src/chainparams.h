@@ -6,34 +6,109 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SCHILLINGCOIN_CHAINPARAMS_H
-#define SCHILLINGCOIN_CHAINPARAMS_H
+#ifndef BITCOIN_CHAINPARAMS_H
+#define BITCOIN_CHAINPARAMS_H
 
-#include <kernel/chainparams.h> // IWYU pragma: export
+#include "chainparamsbase.h"
+#include "checkpoints.h"
+#include "consensus/params.h"
+#include "primitives/block.h"
+#include "protocol.h"
+#include "uint256.h"
 
-#include <memory>
+#include <vector>
 
-class ArgsManager;
+typedef unsigned char MessageStartChars[MESSAGE_START_SIZE];
+
+class CDNSSeedData {
+public:
+    std::string name, host;
+    bool supportsServiceBitsFiltering;
+    std::string getHost(uint64_t requiredServiceBits) const;
+    CDNSSeedData(const std::string& strName, const std::string& strHost, bool supportsServiceBitsFilteringIn = false) : name(strName), host(strHost), supportsServiceBitsFiltering(supportsServiceBitsFilteringIn) {}
+};
+
+struct SeedSpec6 {
+    uint8_t addr[16];
+    uint16_t port;
+};
 
 /**
- * Add chain-parameter command-line options.
+ * CChainParams defines various tweakable parameters of a given instance of the
+ * SchillingCoin system. There are three: the main network on which people trade goods
+ * and services, the public test network which gets reset from time to time and
+ * a regression test mode which is intended for private networks only. It has
+ * minimal difficulty to ensure that blocks can be found instantly.
  */
-void SetupChainParamsOptions(ArgsManager& argsman);
+class CChainParams
+{
+public:
+    enum Base58Type {
+        PUBKEY_ADDRESS,
+        SCRIPT_ADDRESS,
+        SECRET_KEY,     // BIP16
+        EXT_PUBLIC_KEY, // BIP32
+        EXT_SECRET_KEY, // BIP32
+        STAKING_ADDRESS,
+
+        MAX_BASE58_TYPES
+    };
+
+    const Consensus::Params& GetConsensus() const { return consensus; }
+    const MessageStartChars& MessageStart() const { return pchMessageStart; }
+    int GetDefaultPort() const { return nDefaultPort; }
+
+    const CBlock& GenesisBlock() const { return genesis; }
+
+    /** Make miner wait to have peers to avoid wasting work */
+    bool MiningRequiresPeers() const { return !IsRegTestNet(); }
+    /** Headers first syncing is disabled */
+    bool HeadersFirstSyncingActive() const { return false; };
+    /** Default value for -checkmempool and -checkblockindex argument */
+    bool DefaultConsistencyChecks() const { return IsRegTestNet(); }
+
+    /** Return the BIP70 network string (main, test or regtest) */
+    std::string NetworkIDString() const { return strNetworkID; }
+    const std::vector<CDNSSeedData>& DNSSeeds() const { return vSeeds; }
+    const std::vector<unsigned char>& Base58Prefix(Base58Type type) const { return base58Prefixes[type]; }
+    int ExtCoinType() const { return nExtCoinType; }
+    const std::vector<CAddress>& FixedSeeds() const { return vFixedSeeds; }
+    virtual const Checkpoints::CCheckpointData& Checkpoints() const = 0;
+
+    CBaseChainParams::Network NetworkID() const { return networkID; }
+    bool IsRegTestNet() const { return NetworkID() == CBaseChainParams::REGTEST; }
+
+protected:
+    CChainParams() {}
+
+    CBaseChainParams::Network networkID;
+    std::string strNetworkID;
+    CBlock genesis;
+    Consensus::Params consensus;
+    MessageStartChars pchMessageStart;
+    int nDefaultPort;
+    std::vector<CDNSSeedData> vSeeds;
+    std::vector<unsigned char> base58Prefixes[MAX_BASE58_TYPES];
+    int nExtCoinType;
+    std::vector<CAddress> vFixedSeeds;
+};
 
 /**
- * Creates and returns parameters for the chosen chain type.
- */
-std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager& args, ChainType chain);
-
-/**
- * Return the currently selected parameters. This won't change after app
- * startup, except for unit tests.
+ * Return the currently selected parameters. This won't change after app startup
+ * outside of the unit tests.
  */
 const CChainParams& Params();
 
-/**
- * Sets the parameters returned by Params() for the selected chain.
- */
-void SelectParams(ChainType chain);
+/** Return parameters for the given network. */
+CChainParams& Params(CBaseChainParams::Network network);
 
-#endif // SCHILLINGCOIN_CHAINPARAMS_H
+/** Sets the params returned by Params() to those for the given network. */
+void SelectParams(CBaseChainParams::Network network);
+
+/**
+ * Looks for -regtest or -testnet and then calls SelectParams as appropriate.
+ * Returns false if an invalid combination is given.
+ */
+bool SelectParamsFromCommandLine();
+
+#endif // BITCOIN_CHAINPARAMS_H

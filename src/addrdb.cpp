@@ -1,251 +1,242 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
-// Copyright (c) 2009-2022 The Bitcoin Core developers
+// Copyright (c) 2009-2015 The Bitcoin Core developers
+// Copyright (c) 2020 The PIVX developers
+// Copyright (c) 2021 The DECENOMY Core Developers
 // Copyright (c) 2026 The SchillingCoin developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#if defined(HAVE_CONFIG_H)
-#include <config/schillingcoin-config.h>
-#endif
+#include "addrdb.h"
 
-#include <addrdb.h>
+#include "addrman.h"
+#include "chainparams.h"
+#include "clientversion.h"
+#include "fs.h"
+#include "hash.h"
+#include "random.h"
+#include "streams.h"
+#include "tinyformat.h"
+#include "util.h"
+#include "util/system.h"
 
-#include <addrman.h>
-#include <chainparams.h>
-#include <clientversion.h>
-#include <common/settings.h>
-#include <hash.h>
-#include <logging/timer.h>
-#include <netbase.h>
-#include <netgroup.h>
-#include <random.h>
-#include <streams.h>
-#include <tinyformat.h>
-#include <univalue.h>
-#include <util/fs.h>
-#include <util/fs_helpers.h>
-#include <util/log.h>
-#include <util/system.h>
-#include <util/translation.h>
-
-#include <cstdint>
-
-namespace {
-
-class DbNotFoundError : public std::exception
+CBanDB::CBanDB()
 {
-    using std::exception::exception;
-};
-
-template <typename Stream, typename Data>
-bool SerializeDB(Stream& stream, const Data& data)
-{
-    // Write and commit header, data
-    try {
-        HashedSourceWriter hashwriter{stream};
-        hashwriter << Params().MessageStart() << data;
-        stream << hashwriter.GetHash();
-    } catch (const std::exception& e) {
-        LogError("%s: Serialize or I/O error - %s\n", __func__, e.what());
-        return false;
-    }
-
-    return true;
-}
-
-template <typename Data>
-bool SerializeFileDB(const std::string& prefix, const fs::path& path, const Data& data, int version)
-{
-    // Generate random temporary filename
-    const uint16_t randv{FastRandomContext().rand<uint16_t>()};
-    std::string tmpfn = strprintf("%s.%04x", prefix, randv);
-
-    // open temp output file, and associate with CAutoFile
-    fs::path pathTmp = gArgs.GetDataDirNet() / fs::u8path(tmpfn);
-    FILE *file = fsbridge::fopen(pathTmp, "wb");
-    CAutoFile fileout(file, SER_DISK, version);
-    if (fileout.IsNull()) {
-        fileout.fclose();
-        remove(pathTmp);
-        LogError("%s: Failed to open file %s\n", __func__, fs::PathToString(pathTmp));
-        return false;
-    }
-
-    // Serialize
-    if (!SerializeDB(fileout, data)) {
-        fileout.fclose();
-        remove(pathTmp);
-        return false;
-    }
-    if (!FileCommit(fileout.Get())) {
-        fileout.fclose();
-        remove(pathTmp);
-        LogError("%s: Failed to flush file %s\n", __func__, fs::PathToString(pathTmp));
-        return false;
-    }
-    fileout.fclose();
-
-    // replace existing file, if any, with new file
-    if (!RenameOver(pathTmp, path)) {
-        remove(pathTmp);
-        LogError("%s: Rename-into-place failed\n", __func__);
-        return false;
-    }
-
-    return true;
-}
-
-template <typename Stream, typename Data>
-void DeserializeDB(Stream& stream, Data& data, bool fCheckSum = true)
-{
-    CHashVerifier<Stream> verifier(&stream);
-    // de-serialize file header (network specific magic number) and ..
-    MessageStartChars pchMsgTmp;
-    verifier >> pchMsgTmp;
-    // ... verify the network matches ours
-    if (pchMsgTmp != Params().MessageStart()) {
-        throw std::runtime_error{"Invalid network magic number"};
-    }
-    // de-serialize data
-    verifier >> data;
-    // verify checksum
-    if (fCheckSum) {
-        uint256 hashTmp;
-        stream >> hashTmp;
-        if (hashTmp != verifier.GetHash()) {
-            throw std::runtime_error{"Checksum mismatch, data corrupted"};
-        }
-    }
-}
-
-template <typename Data>
-void DeserializeFileDB(const fs::path& path, Data& data, int version)
-{
-    // open input file, and associate with CAutoFile
-    FILE* file = fsbridge::fopen(path, "rb");
-    CAutoFile filein(file, SER_DISK, version);
-    if (filein.IsNull()) {
-        throw DbNotFoundError{};
-    }
-    DeserializeDB(filein, data);
-}
-} // namespace
-
-CBanDB::CBanDB(fs::path ban_list_path)
-    : m_banlist_dat(ban_list_path + ".dat"),
-      m_banlist_json(ban_list_path + ".json")
-{
+    pathBanlist = GetDataDir() / "banlist.dat";
 }
 
 bool CBanDB::Write(const banmap_t& banSet)
 {
-    std::vector<std::string> errors;
-    if (common::WriteSettings(m_banlist_json, {{JSON_KEY, BanMapToJson(banSet)}}, errors)) {
-        return true;
-    }
+    // Generate random temporary filename
+    unsigned short randv = 0;
+    GetRandBytes((unsigned char*)&randv, sizeof(randv));
+    std::string tmpfn = strprintf("banlist.dat.%04x", randv);
 
-    for (const auto& err : errors) {
-        LogError("%s\n", err);
-    }
-    return false;
-}
+    // serialize banlist, checksum data up to that point, then append csum
+    CDataStream ssBanlist(SER_DISK, CLIENT_VERSION);
+    ssBanlist << FLATDATA(Params().MessageStart());
+    ssBanlist << banSet;
+    uint256 hash = Hash(ssBanlist.begin(), ssBanlist.end());
+    ssBanlist << hash;
 
-bool CBanDB::Read(banmap_t& banSet)
-{
-    if (fs::exists(m_banlist_dat)) {
-        LogWarning("banlist.dat ignored because it can only be read by " PACKAGE_NAME " version 19.x. Remove %s to silence this warning.", fs::quoted(fs::PathToString(m_banlist_dat)));
-    }
-    // If the JSON banlist does not exist, then recreate it
-    if (!fs::exists(m_banlist_json)) {
-        return false;
-    }
+    // open temp output file, and associate with CAutoFile
+    fs::path pathTmp = GetDataDir() / tmpfn;
+    FILE* file = fsbridge::fopen(pathTmp, "wb");
+    CAutoFile fileout(file, SER_DISK, CLIENT_VERSION);
+    if (fileout.IsNull())
+        return error("%s: Failed to open file %s", __func__, pathTmp.string());
 
-    std::map<std::string, common::SettingsValue> settings;
-    std::vector<std::string> errors;
-
-    if (!common::ReadSettings(m_banlist_json, settings, errors)) {
-        for (const auto& err : errors) {
-            LogWarning("Cannot load banlist %s: %s", fs::PathToString(m_banlist_json), err);
-        }
-        return false;
-    }
-
+    // Write and commit header, data
     try {
-        BanMapFromJson(settings[JSON_KEY], banSet);
-    } catch (const std::runtime_error& e) {
-        LogWarning("Cannot parse banlist %s: %s", fs::PathToString(m_banlist_json), e.what());
-        return false;
+        fileout << ssBanlist;
+    }
+    catch (const std::exception& e) {
+        fileout.fclose();
+        remove(pathTmp);
+        return error("%s: Serialize or I/O error - %s", __func__, e.what());
+    }
+
+    if (!FileCommit(fileout.Get())) {
+        fileout.fclose();
+        remove(pathTmp);
+        return error("%s: Failed to flush file %s", __func__, pathTmp.string());
+    }
+
+    fileout.fclose();
+
+    // replace existing banlist.dat, if any, with new banlist.dat.XXXX
+    if (!RenameOver(pathTmp, pathBanlist)) {
+        remove(pathTmp);
+        return error("%s: Rename-into-place failed", __func__);
     }
 
     return true;
 }
 
-bool DumpPeerAddresses(const ArgsManager& args, const AddrMan& addr)
+bool CBanDB::Read(banmap_t& banSet)
 {
-    const auto pathAddr = gArgs.GetDataDirNet() / "peers.dat";
-    return SerializeFileDB("peers", pathAddr, addr, CLIENT_VERSION);
-}
+    // open input file, and associate with CAutoFile
+    FILE *file = fsbridge::fopen(pathBanlist, "rb");
+    CAutoFile filein(file, SER_DISK, CLIENT_VERSION);
+    if (filein.IsNull())
+        return error("%s: Failed to open file %s", __func__, pathBanlist.string());
 
-void ReadFromStream(AddrMan& addr, CDataStream& ssPeers)
-{
-    DeserializeDB(ssPeers, addr, false);
-}
+    // use file size to size memory buffer
+    uint64_t fileSize = fs::file_size(pathBanlist);
+    uint64_t dataSize = 0;
+    // Don't try to resize to a negative number if file is small
+    if (fileSize >= sizeof(uint256))
+        dataSize = fileSize - sizeof(uint256);
 
-util::Result<std::unique_ptr<AddrMan>> LoadAddrman(const NetGroupManager& netgroupman, const ArgsManager& args)
-{
-    auto check_addrman = std::clamp<int32_t>(args.GetIntArg("-checkaddrman", DEFAULT_ADDRMAN_CONSISTENCY_CHECKS), 0, 1000000);
-    auto addrman{std::make_unique<AddrMan>(netgroupman, /*deterministic=*/false, /*consistency_check_ratio=*/check_addrman)};
+    std::vector<unsigned char> vchData;
+    vchData.resize(dataSize);
+    uint256 hashIn;
 
-    const auto start{SteadyClock::now()};
-    const auto path_addr{gArgs.GetDataDirNet() / "peers.dat"};
+    // read data and checksum from file
     try {
-        DeserializeFileDB(path_addr, *addrman, CLIENT_VERSION);
-        LogInfo("Loaded %i addresses from peers.dat %dms", addrman->Size(), Ticks<std::chrono::milliseconds>(SteadyClock::now() - start));
-    } catch (const DbNotFoundError&) {
-        // Addrman can be in an inconsistent state after failure, reset it
-        addrman = std::make_unique<AddrMan>(netgroupman, /*deterministic=*/false, /*consistency_check_ratio=*/check_addrman);
-        LogInfo("Creating peers.dat because the file was not found (%s)", fs::quoted(fs::PathToString(path_addr)));
-        DumpPeerAddresses(args, *addrman);
-    } catch (const DbInconsistentError& e) {
-        // Addrman has shown a tendency to corrupt itself even with graceful shutdowns on known-good
-        // hardware. As the user would have to delete and recreate a new database regardless to cope
-        // with frequent corruption, we are restoring old behaviour that does the same, silently.
-        //
-        // TODO: Evaluate cause and fix, revert this change at some point.
-        addrman = std::make_unique<AddrMan>(netgroupman, /*deterministic=*/false, /*consistency_check_ratio=*/check_addrman);
-        LogWarning("Creating peers.dat because of invalid or corrupt file (%s)", e.what());
-        DumpPeerAddresses(args, *addrman);
-    } catch (const InvalidAddrManVersionError&) {
-        if (!RenameOver(path_addr, (fs::path)path_addr + ".bak")) {
-            return util::Error{strprintf(_("Failed to rename invalid peers.dat file. Please move or delete it and try again."))};
-        }
-        // Addrman can be in an inconsistent state after failure, reset it
-        addrman = std::make_unique<AddrMan>(netgroupman, /*deterministic=*/false, /*consistency_check_ratio=*/check_addrman);
-        LogWarning("Creating new peers.dat because the file version was not compatible (%s). Original backed up to peers.dat.bak", fs::quoted(fs::PathToString(path_addr)));
-        DumpPeerAddresses(args, *addrman);
+        filein.read((char *)&vchData[0], dataSize);
+        filein >> hashIn;
+    }
+    catch (const std::exception& e) {
+        return error("%s: Deserialize or I/O error - %s", __func__, e.what());
+    }
+    filein.fclose();
+
+    CDataStream ssBanlist(vchData, SER_DISK, CLIENT_VERSION);
+
+    // verify stored checksum matches input data
+    uint256 hashTmp = Hash(ssBanlist.begin(), ssBanlist.end());
+    if (hashIn != hashTmp)
+        return error("%s: Checksum mismatch, data corrupted", __func__);
+
+    unsigned char pchMsgTmp[4];
+    try {
+        // de-serialize file header (network specific magic number) and ..
+        ssBanlist >> FLATDATA(pchMsgTmp);
+
+        // ... verify the network matches ours
+        if (memcmp(pchMsgTmp, Params().MessageStart(), sizeof(pchMsgTmp)))
+            return error("%s: Invalid network magic number", __func__);
+
+        // de-serialize address data into one CAddrMan object
+        ssBanlist >> banSet;
+    }
+    catch (const std::exception& e) {
+        return error("%s: Deserialize or I/O error - %s", __func__, e.what());
+    }
+
+    return true;
+}
+
+CAddrDB::CAddrDB()
+{
+    pathAddr = GetDataDir() / "peers.dat";
+}
+
+bool CAddrDB::Write(const CAddrMan& addr)
+{
+    // Generate random temporary filename
+    unsigned short randv = 0;
+    GetRandBytes((unsigned char*)&randv, sizeof(randv));
+    std::string tmpfn = strprintf("peers.dat.%04x", randv);
+
+    // serialize addresses, checksum data up to that point, then append csum
+    CDataStream ssPeers(SER_DISK, CLIENT_VERSION);
+    ssPeers << FLATDATA(Params().MessageStart());
+    ssPeers << addr;
+    uint256 hash = Hash(ssPeers.begin(), ssPeers.end());
+    ssPeers << hash;
+
+    // open output file, and associate with CAutoFile
+    fs::path _pathAddr = GetDataDir() / tmpfn;
+    FILE* file = fsbridge::fopen(_pathAddr, "wb");
+    CAutoFile fileout(file, SER_DISK, CLIENT_VERSION);
+    if (fileout.IsNull())
+        return error("%s : Failed to open file %s", __func__, _pathAddr.string());
+
+    // Write and commit header, data
+    try {
+        fileout << ssPeers;
     } catch (const std::exception& e) {
-        return util::Error{strprintf(_("Invalid or corrupt peers.dat (%s). If you believe this is a bug, please report it to %s. As a workaround, you can move the file (%s) out of the way (rename, move, or delete) to have a new one created on the next start."),
-                                     e.what(), PACKAGE_BUGREPORT, fs::quoted(fs::PathToString(path_addr)))};
+        fileout.fclose();
+        remove(_pathAddr);
+        return error("%s : Serialize or I/O error - %s", __func__, e.what());
     }
-    return addrman; // std::move should be unneccessary but is temporarily needed to work around clang bug (https://github.com/bitcoin/bitcoin/pull/25977#issuecomment-1561270092)
+
+    if (!FileCommit(fileout.Get())) {
+        fileout.fclose();
+        remove(_pathAddr);
+        return error("%s : Failed to flush file %s", __func__, _pathAddr.string());
+    }
+
+    fileout.fclose();
+
+    // replace existing peers.dat, if any, with new peers.dat.XXXX
+    if (!RenameOver(_pathAddr, pathAddr)) {
+        remove(_pathAddr);
+        return error("%s: Rename-into-place failed", __func__);
+    }
+
+    return true;
 }
 
-void DumpAnchors(const fs::path& anchors_db_path, const std::vector<CAddress>& anchors)
+bool CAddrDB::Read(CAddrMan& addr)
 {
-    LOG_TIME_SECONDS(strprintf("Flush %d outbound block-relay-only peer addresses to anchors.dat", anchors.size()));
-    SerializeFileDB("anchors", anchors_db_path, anchors, CLIENT_VERSION | ADDRV2_FORMAT);
-}
+    // open input file, and associate with CAutoFile
+    FILE* file = fsbridge::fopen(pathAddr, "rb");
+    CAutoFile filein(file, SER_DISK, CLIENT_VERSION);
+    if (filein.IsNull())
+        return error("%s : Failed to open file %s", __func__, pathAddr.string());
 
-std::vector<CAddress> ReadAnchors(const fs::path& anchors_db_path)
-{
-    std::vector<CAddress> anchors;
+    // use file size to size memory buffer
+    uint64_t fileSize = fs::file_size(pathAddr);
+    uint64_t dataSize = 0;
+
+    // Don't try to resize to a negative number if file is small
+    if (fileSize >= sizeof(uint256))
+        dataSize = fileSize - sizeof(uint256);
+
+    std::vector<unsigned char> vchData;
+    vchData.resize(dataSize);
+    uint256 hashIn;
+
+    // read data and checksum from file
     try {
-        DeserializeFileDB(anchors_db_path, anchors, CLIENT_VERSION | ADDRV2_FORMAT);
-        LogInfo("Loaded %i addresses from %s", anchors.size(), fs::quoted(fs::PathToString(anchors_db_path.filename())));
-    } catch (const std::exception&) {
-        anchors.clear();
+        filein.read((char*)&vchData[0], dataSize);
+        filein >> hashIn;
+    } catch (const std::exception& e) {
+        return error("%s : Deserialize or I/O error - %s", __func__, e.what());
     }
 
-    fs::remove(anchors_db_path);
-    return anchors;
+    filein.fclose();
+
+    CDataStream ssPeers(vchData, SER_DISK, CLIENT_VERSION);
+
+    // verify stored checksum matches input data
+    uint256 hashTmp = Hash(ssPeers.begin(), ssPeers.end());
+    if (hashIn != hashTmp)
+        return error("%s : Checksum mismatch, data corrupted", __func__);
+
+    return Read(addr, ssPeers);
+}
+
+bool CAddrDB::Read(CAddrMan& addr, CDataStream& ssPeers)
+{
+    unsigned char pchMsgTmp[4];
+    try {
+        // de-serialize file header (network specific magic number) and ..
+        ssPeers >> FLATDATA(pchMsgTmp);
+
+        // ... verify the network matches ours
+        if (memcmp(pchMsgTmp, Params().MessageStart(), sizeof(pchMsgTmp)))
+            return error("%s : Invalid network magic number", __func__);
+
+        // de-serialize address data into one CAddrMan object
+        ssPeers >> addr;
+    } catch (const std::exception& e) {
+        // de-serialization has failed, ensure addrman is left in a clean state
+        addr.Clear();
+        return error("%s : Deserialize or I/O error - %s", __func__, e.what());
+    }
+
+    return true;
 }

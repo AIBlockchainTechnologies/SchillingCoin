@@ -4,12 +4,13 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "activemasternode.h"
 #include "addrman.h"
 #include "chainparams.h"
 #include "key_io.h"
 #include "masternode-payments.h"
-#include "net.h"
-#include "net_processing.h"
+#include "masternode-sync.h"
+#include "masternodeman.h"
 #include "sync.h"
 #include "util.h"
 #include "util/system.h"
@@ -44,7 +45,7 @@ bool CMasternodePaymentDB::Write(const CMasternodePayments& objToSave)
     ssObj << strMagicMessage;                   // masternode cache file specific magic message
     ssObj << FLATDATA(Params().MessageStart()); // network specific magic number
     ssObj << objToSave;
-    uint256 hash = Hash(ssObj);
+    uint256 hash = Hash(ssObj.begin(), ssObj.end());
     ssObj << hash;
 
     // open output file, and associate with CAutoFile
@@ -89,7 +90,7 @@ CMasternodePaymentDB::ReadResult CMasternodePaymentDB::Read(CMasternodePayments&
 
     // read data and checksum from file
     try {
-        filein.read(reinterpret_cast<char*>(&vchData[0]), dataSize);
+        filein.read((char*)&vchData[0], dataSize);
         filein >> hashIn;
     } catch (const std::exception& e) {
         error("%s : Deserialize or I/O error - %s", __func__, e.what());
@@ -100,13 +101,13 @@ CMasternodePaymentDB::ReadResult CMasternodePaymentDB::Read(CMasternodePayments&
     CDataStream ssObj(vchData, SER_DISK, CLIENT_VERSION);
 
     // verify stored checksum matches input data
-    uint256 hashTmp = Hash(ssObj);
+    uint256 hashTmp = Hash(ssObj.begin(), ssObj.end());
     if (hashIn != hashTmp) {
         error("%s : Checksum mismatch, data corrupted", __func__);
         return IncorrectHash;
     }
 
-    MessageStartChars pchMsgTmp;
+    unsigned char pchMsgTmp[4];
     std::string strMagicMessageTmp;
     try {
         // de-serialize file header (masternode cache file specific magic message) and ..
@@ -120,10 +121,10 @@ CMasternodePaymentDB::ReadResult CMasternodePaymentDB::Read(CMasternodePayments&
 
 
         // de-serialize file header (network specific magic number) and ..
-        ssObj >> pchMsgTmp;
+        ssObj >> FLATDATA(pchMsgTmp);
 
         // ... verify the network matches ours
-        if (pchMsgTmp != Params().MessageStart()) {
+        if (memcmp(pchMsgTmp, Params().MessageStart(), sizeof(pchMsgTmp))) {
             error("%s : Invalid network magic number", __func__);
             return IncorrectMagicNumber;
         }
@@ -177,13 +178,13 @@ bool CMasternodePaymentWinner::IsValid(CNode* pnode, std::string& strError)
         return false;
     }
 
-    if (pmn->protocolVersion < MIN_PEER_PROTO_VERSION) {
-        strError = strprintf("Masternode protocol too old %d - req %d", pmn->protocolVersion, MIN_PEER_PROTO_VERSION);
+    if (pmn->protocolVersion < ActiveProtocol()) {
+        strError = strprintf("Masternode protocol too old %d - req %d", pmn->protocolVersion, ActiveProtocol());
         LogPrint(BCLog::MNPAYMENTS,"CMasternodePaymentWinner::IsValid - %s\n", strError);
         return false;
     }
 
-    int n = mnodeman.GetMasternodeRank(vinMasternode, nBlockHeight - 100, MIN_PEER_PROTO_VERSION);
+    int n = mnodeman.GetMasternodeRank(vinMasternode, nBlockHeight - 100, ActiveProtocol());
 
     if (n > MNPAYMENTS_SIGNATURES_TOTAL) {
         //It's common to have masternodes mistakenly think they are in the top 10
@@ -202,7 +203,7 @@ bool CMasternodePaymentWinner::IsValid(CNode* pnode, std::string& strError)
 void CMasternodePaymentWinner::Relay()
 {
     CInv inv(MSG_MASTERNODE_WINNER, GetHash());
-    g_connman->RelayInv(inv);
+    RelayInv(inv);
 }
 
 void DumpMasternodePayments()
@@ -237,7 +238,7 @@ bool IsBlockValueValid(const CBlock& block, CAmount nExpectedValue, CAmount nMin
     return nMinted <= nExpectedValue;
 }
 
-bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, CAmount nFees)
+bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight)
 {
 
     if (!masternodeSync.IsSynced()) { //there is no budget data to use to check anything -- find the longest chain
@@ -255,10 +256,15 @@ bool IsBlockPayeeValid(const CBlock& block, int nBlockHeight, CAmount nFees)
 
     const CTransaction& txNew = (nBlockHeight > Params().GetConsensus().height_last_PoW ? block.vtx[1] : block.vtx[0]);
 
-    // Check for the required masternode subsidy and fee payment.
-    if (masternodePayments.IsTransactionValid(txNew, nBlockHeight, nFees)) {
+    // Entire budget/superblock logic removed permanently.
+    // SCH does not use governance or superblocks.
+
+    // Governance, superblock, and budget logic has been permanently removed from SCH.
+    // Only standard masternode payment validation remains.
+
+    //check for masternode payee
+    if (masternodePayments.IsTransactionValid(txNew, nBlockHeight))
         return true;
-    }
     LogPrint(BCLog::MNPAYMENTS,"Invalid mn payment detected %s\n", txNew.ToString().c_str());
 
     // SPORK_8 has been permanently removed; always enforce masternode payment validation unconditionally.
@@ -270,6 +276,8 @@ void FillBlockPayee(CMutableTransaction& txNew, CAmount nFees, const CBlockIndex
     if (!pindexPrev)
         return;
 
+    // SCH does not use governance or superblocks.
+    // Always use standard masternode payment logic.
     masternodePayments.FillBlockPayee(
         txNew,
         nFees,
@@ -302,25 +310,8 @@ void CMasternodePayments::FillBlockPayee(CMutableTransaction& txNew, int64_t nFe
         }
     }
 
-    const int nBlockHeight = pindexPrev->nHeight + 1;
-    const Consensus::Params& consensus = Params().GetConsensus();
-    const CAmount blockValue = GetBlockSubsidyInner(
-        pindexPrev->nBits,
-        pindexPrev->nHeight,
-        consensus,
-        false);
-
-    CAmount masternodePayment = GetMasternodePayment(
-        pindexPrev->nHeight,
-        blockValue,
-        consensus);
-
-    if (fProofOfStake &&
-        consensus.IsFeeRewardDistributionActive(nBlockHeight)) {
-        const CAmount stakerFeeReward = nFees * 20 / 100;
-        const CAmount masternodeFeeReward = nFees - stakerFeeReward;
-        masternodePayment += masternodeFeeReward;
-    }
+    CAmount blockValue = GetBlockValue(pindexPrev->nHeight);
+    CAmount masternodePayment = GetMasternodePayment(pindexPrev->nHeight, blockValue, 0);
 
     if (hasPayment) {
         if (fProofOfStake) {
@@ -375,7 +366,7 @@ void CMasternodePayments::FillBlockPayee(CMutableTransaction& txNew, int64_t nFe
 
 int CMasternodePayments::GetMinMasternodePaymentsProto()
 {
-    return MIN_PEER_PROTO_VERSION;
+    return ActiveProtocol();
 }
 
 void CMasternodePayments::ProcessMessageMasternodePayments(CNode* pfrom, std::string& strCommand, CDataStream& vRecv)
@@ -407,8 +398,7 @@ void CMasternodePayments::ProcessMessageMasternodePayments(CNode* pfrom, std::st
         CMasternodePaymentWinner winner;
         vRecv >> winner;
 
-        if (pfrom->nVersion < MIN_PEER_PROTO_VERSION) return;
-
+        if (pfrom->nVersion < ActiveProtocol()) return;
 
         int nHeight;
         {
@@ -537,7 +527,7 @@ bool CMasternodePayments::AddWinningMasternode(CMasternodePaymentWinner& winnerI
     return true;
 }
 
-bool CMasternodeBlockPayees::IsTransactionValid(const CTransaction& txNew, CAmount nFees)
+bool CMasternodeBlockPayees::IsTransactionValid(const CTransaction& txNew)
 {
     LOCK(cs_vecPayments);
 
@@ -546,73 +536,42 @@ bool CMasternodeBlockPayees::IsTransactionValid(const CTransaction& txNew, CAmou
 
     std::string strPayeesPossible = "";
 
-    const Consensus::Params& consensus = Params().GetConsensus();
-    const CAmount nReward = GetBlockSubsidyInner(
-        0,
-        nBlockHeight,
-        consensus,
-        false);
-    const int mn_count_drift = consensus.nMasternodeCountDrift;
+    CAmount nReward = GetBlockValue(nBlockHeight);
+    const int mn_count_drift = Params().GetConsensus().nMasternodeCountDrift;
 
-    // Get a stable number of masternodes by ignoring newly activated
-    // (< 8000 sec old) masternodes.
-    nMasternode_Drift_Count =
-        mnodeman.stable_size() + mn_count_drift;
+    // Get a stable number of masternodes by ignoring newly activated (< 8000 sec old) masternodes
+    nMasternode_Drift_Count = mnodeman.stable_size() + mn_count_drift;
 
-    CAmount requiredMasternodePayment = GetMasternodePayment(
-        nBlockHeight,
-        nReward,
-        consensus);
+    CAmount requiredMasternodePayment = GetMasternodePayment(nBlockHeight, nReward, nMasternode_Drift_Count);
 
-    if (consensus.IsFeeRewardDistributionActive(nBlockHeight)) {
-        const CAmount stakerFeeReward = nFees * 20 / 100;
-        const CAmount masternodeFeeReward =
-            nFees - stakerFeeReward;
-
-        requiredMasternodePayment += masternodeFeeReward;
-    }
-
-    // Require at least 6 signatures.
-    for (CMasternodePayee& payee : vecPayments) {
-        if (payee.nVotes >= nMaxSignatures &&
-            payee.nVotes >= MNPAYMENTS_SIGNATURES_REQUIRED) {
+    //require at least 6 signatures
+    for (CMasternodePayee& payee : vecPayments)
+        if (payee.nVotes >= nMaxSignatures && payee.nVotes >= MNPAYMENTS_SIGNATURES_REQUIRED)
             nMaxSignatures = payee.nVotes;
-        }
-    }
 
-    // If we don't have at least 6 signatures on a payee,
-    // approve whichever is the longest chain.
-    if (nMaxSignatures < MNPAYMENTS_SIGNATURES_REQUIRED) {
-        return true;
-    }
+    // if we don't have at least 6 signatures on a payee, approve whichever is the longest chain
+    if (nMaxSignatures < MNPAYMENTS_SIGNATURES_REQUIRED) return true;
 
     for (CMasternodePayee& payee : vecPayments) {
         bool found = false;
 
-        for (const CTxOut& out : txNew.vout) {
+        for (CTxOut out : txNew.vout) {
             if (payee.scriptPubKey == out.scriptPubKey) {
-                if (out.nValue == requiredMasternodePayment) {
+                if (out.nValue == requiredMasternodePayment)
                     found = true;
-                } else {
-                    LogPrintf(
-                        "%s : Masternode payment value (%s) different from required value (%s).\n",
-                        __func__,
-                        FormatMoney(out.nValue).c_str(),
-                        FormatMoney(requiredMasternodePayment).c_str());
-                }
+                else
+                    LogPrintf("%s : Masternode payment value (%s) different from required value (%s).\n",
+                              __func__, FormatMoney(out.nValue).c_str(), FormatMoney(requiredMasternodePayment).c_str());
             }
         }
 
         if (payee.nVotes >= MNPAYMENTS_SIGNATURES_REQUIRED) {
-            if (found) {
-                return true;
-            }
+            if (found) return true;
 
             CTxDestination address;
             ExtractDestination(payee.scriptPubKey, address);
 
-            const std::string strAddress =
-                EncodeDestination(address);
+            const std::string strAddress = EncodeDestination(address);
 
             if (strPayeesPossible.empty()) {
                 strPayeesPossible += strAddress;
@@ -622,11 +581,9 @@ bool CMasternodeBlockPayees::IsTransactionValid(const CTransaction& txNew, CAmou
         }
     }
 
-    LogPrint(
-        BCLog::MNPAYMENTS,
-        "CMasternodePayments::IsTransactionValid - Missing required payment of %s to %s\n",
-        FormatMoney(requiredMasternodePayment).c_str(),
-        strPayeesPossible.c_str());
+    LogPrint(BCLog::MNPAYMENTS,"CMasternodePayments::IsTransactionValid - Missing required payment of %s to %s\n",
+             FormatMoney(requiredMasternodePayment).c_str(),
+             strPayeesPossible.c_str());
 
     return false;
 }
@@ -664,12 +621,12 @@ std::string CMasternodePayments::GetRequiredPaymentsString(int nBlockHeight)
     return "Unknown";
 }
 
-bool CMasternodePayments::IsTransactionValid(const CTransaction& txNew, int nBlockHeight, CAmount nFees)
+bool CMasternodePayments::IsTransactionValid(const CTransaction& txNew, int nBlockHeight)
 {
     LOCK(cs_mapMasternodeBlocks);
 
     if (mapMasternodeBlocks.count(nBlockHeight)) {
-        return mapMasternodeBlocks[nBlockHeight].IsTransactionValid(txNew, nFees);
+        return mapMasternodeBlocks[nBlockHeight].IsTransactionValid(txNew);
     }
 
     return true;
@@ -712,7 +669,7 @@ bool CMasternodePayments::ProcessBlock(int nBlockHeight)
 
     int n = mnodeman.GetMasternodeRank(activeMasternode.vin,
                                        nBlockHeight - 100,
-                                       MIN_PEER_PROTO_VERSION);
+                                       ActiveProtocol());
 
     if (n == -1) {
         LogPrint(BCLog::MNPAYMENTS,

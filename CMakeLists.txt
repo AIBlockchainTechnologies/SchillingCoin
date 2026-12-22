@@ -3,7 +3,7 @@ project(schillingcoin)
 
 set(BDB_VER "4.8.30")
 set(CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/contrib/cmake")
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 include(${CMAKE_ROOT}/Modules/ExternalProject.cmake)
@@ -263,7 +263,7 @@ file(GLOB RPC_HEADERS ${CMAKE_CURRENT_SOURCE_DIR}/src/rpc/*.h)
 file(GLOB SCRIPT_HEADERS ${CMAKE_CURRENT_SOURCE_DIR}/src/script/*.h)
 file(GLOB ZMQ_HEADERS ${CMAKE_CURRENT_SOURCE_DIR}/src/zmq/*.h)
 
-source_group("SchillingCoinHeaders" FILES
+source_group("BitcoinHeaders" FILES
         ${HEADERS}
         ${CRYPTO_HEADERS}
         ${POLICY_HEADERS}
@@ -280,53 +280,39 @@ set(SERVER_SOURCES
         ./src/addrdb.cpp
         ./src/addrman.cpp
         ./src/bloom.cpp
+        ./src/blockassembler.cpp
         ./src/blocksignature.cpp
         ./src/chain.cpp
-        ./src/legacy/stakemodifier.cpp
+        ./src/checkpoints.cpp
         ./src/dbwrapper.cpp
-        ./src/deploymentstatus.cpp
         ./src/httprpc.cpp
         ./src/httpserver.cpp
-        ./src/init/common.cpp
         ./src/init.cpp
-        ./src/kernel/mempool_removal_reason.cpp
+        ./src/main.cpp
         ./src/merkleblock.cpp
+        ./src/miner.cpp
         ./src/net.cpp
-        ./src/node/abort.cpp
-        ./src/node/context.cpp
-        ./src/node/kernel_notifications.cpp
-        ./src/node/miner.cpp
-        ./src/node/warnings.cpp
         ./src/noui.cpp
-        ./src/policy/fees.cpp
-        ./src/policy/packages.cpp
         ./src/policy/policy.cpp
         ./src/pow.cpp
         ./src/rest.cpp
         ./src/rpc/blockchain.cpp
-        ./src/rpc/fees.cpp
-        ./src/rpc/json_help.cpp
         ./src/rpc/masternode.cpp
-        ./src/rpc/mempool.cpp
         ./src/rpc/mining.cpp
         ./src/rpc/misc.cpp
         ./src/rpc/net.cpp
-        ./src/rpc/node.cpp
         ./src/rpc/rawtransaction.cpp
         ./src/rpc/server.cpp
-        ./src/rpc/signmessage.cpp
-        ./src/rpc/txoutproof.cpp
         ./src/script/sigcache.cpp
+        ./src/sporkdb.cpp
         ./src/timedata.cpp
         ./src/torcontrol.cpp
         ./src/txdb.cpp
-        ./src/txgraph.cpp
         ./src/txmempool.cpp
-        ./src/validation.cpp
         ./src/validationinterface.cpp
         ./src/zschchain.cpp
         )
-add_library(SERVER_A STATIC ${SchillingCoinHeaders} ${SERVER_SOURCES})
+add_library(SERVER_A STATIC ${BitcoinHeaders} ${SERVER_SOURCES})
 if(MINIUPNP_FOUND)
     target_compile_definitions(SERVER_A PUBLIC "-DSTATICLIB -DMINIUPNP_STATICLIB")
 endif()
@@ -342,37 +328,37 @@ if(ZMQ_FOUND)
             ./src/zmq/zmqabstractnotifier.cpp
             ./src/zmq/zmqnotificationinterface.cpp
             ./src/zmq/zmqpublishnotifier.cpp
-            ./src/zmq/zmqrpc.cpp
-            ./src/zmq/zmqutil.cpp
             )
-    add_library(ZMQ_A STATIC ${SchillingCoinHeaders} ${ZMQ_SOURCES} ${ZMQ_LIB})
+    add_library(ZMQ_A STATIC ${BitcoinHeaders} ${ZMQ_SOURCES} ${ZMQ_LIB})
     target_include_directories(ZMQ_A PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${ZMQ_INCLUDE_DIR} ${OPENSSL_INCLUDE_DIR})
     target_compile_definitions(ZMQ_A PUBLIC "-DZMQ_STATIC")
 endif()
 
 set(WALLET_SOURCES
+        ./src/activemasternode.cpp
+        ./src/bip38.cpp
+        ./src/wallet/bdb.cpp
+        ./src/wallet/db.cpp
         ./src/addressbook.cpp
         ./src/crypter.cpp
         ./src/masternode.cpp
         ./src/masternode-payments.cpp
+        ./src/masternode-sync.cpp
+        ./src/masternodeconfig.cpp
+        ./src/masternodeman.cpp
         ./src/messagesigner.cpp
-        ./src/zsch/mintpool.cpp
+        ./src/wallet/hdchain.cpp
         ./src/wallet/rpcdump.cpp
-        ./src/zsch/deterministicmint.cpp
-        ./src/zsch/zerocoin.cpp
         ./src/wallet/scriptpubkeyman.cpp
         ./src/wallet/rpcwallet.cpp
         ./src/kernel.cpp
-        ./src/wallet/bdb.cpp
-        ./src/wallet/db.cpp
-        ./src/wallet/hdchain.cpp
-        ./src/wallet/fees.cpp
+        ./src/legacy/stakemodifier.cpp
         ./src/wallet/wallet.cpp
+        ./src/wallet/wallet_ismine.cpp
         ./src/wallet/walletdb.cpp
-        ./src/zsch/zschmodule.cpp
         ./src/stakeinput.cpp
         )
-add_library(WALLET_A STATIC ${SchillingCoinHeaders} ${WALLET_SOURCES})
+add_library(WALLET_A STATIC ${BitcoinHeaders} ${WALLET_SOURCES})
 target_include_directories(WALLET_A PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/secp256k1/include
         ${CMAKE_CURRENT_SOURCE_DIR}/src/univalue/include
@@ -381,11 +367,10 @@ target_include_directories(WALLET_A PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${BerkeleyDB_INCLUDE_DIRS}
         )
 
-set(SCHILLINGCOIN_CRYPTO_SOURCES
+set(BITCOIN_CRYPTO_SOURCES
         ./src/crypto/aes.cpp
         ./src/crypto/sha1.cpp
         ./src/crypto/sha256.cpp
-        ./src/crypto/sha3.cpp
         ./src/crypto/sha512.cpp
         ./src/crypto/chacha20.h
         ./src/crypto/chacha20.cpp
@@ -444,87 +429,41 @@ set(SCHILLINGCOIN_CRYPTO_SOURCES
         ./src/crypto/sph_haval.h
         ./src/crypto/sph_types.h
         )
-add_library(SCHILLINGCOIN_CRYPTO_A STATIC ${SCHILLINGCOIN_CRYPTO_SOURCES})
-target_include_directories(SCHILLINGCOIN_CRYPTO_A PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${OPENSSL_INCLUDE_DIR})
-
-set(ZEROCOIN_SOURCES
-        ./src/libzerocoin/Accumulator.h
-        ./src/libzerocoin/bignum.h
-        ./src/libzerocoin/bignum.cpp
-        ./src/libzerocoin/Coin.h
-        ./src/libzerocoin/CoinSpend.h
-        ./src/libzerocoin/Commitment.h
-        ./src/libzerocoin/Denominations.h
-        ./src/libzerocoin/ParamGeneration.h
-        ./src/libzerocoin/Params.h
-        ./src/libzerocoin/SpendType.h
-        ./src/libzerocoin/ZerocoinDefines.h
-        ./src/libzerocoin/Accumulator.cpp
-        ./src/libzerocoin/Coin.cpp
-        ./src/libzerocoin/Denominations.cpp
-        ./src/libzerocoin/CoinSpend.cpp
-        ./src/libzerocoin/ParamGeneration.cpp
-        ./src/libzerocoin/Params.cpp
-        )
-if(GMP_FOUND)
-    list(APPEND ZEROCOIN_SOURCES ./src/libzerocoin/bignum_gmp.cpp)
-else()
-    list(APPEND ZEROCOIN_SOURCES ./src/libzerocoin/bignum_openssl.cpp)
-endif()
-add_library(ZEROCOIN_A STATIC ${ZEROCOIN_SOURCES})
-target_include_directories(ZEROCOIN_A PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${OPENSSL_INCLUDE_DIR}
-        )
+add_library(BITCOIN_CRYPTO_A STATIC ${BITCOIN_CRYPTO_SOURCES})
+target_include_directories(BITCOIN_CRYPTO_A PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${OPENSSL_INCLUDE_DIR})
 
 set(COMMON_SOURCES
         ./src/allocators.cpp
+        ./src/amount.cpp
         ./src/base58.cpp
-        ./src/bech32.cpp
+        ./src/bip38.cpp
         ./src/chainparams.cpp
         ./src/coins.cpp
-        ./src/common/args.cpp
-        ./src/common/bloom.cpp
-        ./src/common/config.cpp
-        ./src/common/init.cpp
-        ./src/common/interfaces.cpp
-        ./src/common/run_command.cpp
-        ./src/common/settings.cpp
-        ./src/common/system.cpp
-        ./src/common/url.cpp
         ./src/core_read.cpp
         ./src/core_write.cpp
-        ./src/deploymentinfo.cpp
         ./src/compressor.cpp
         ./src/consensus/merkle.cpp
         ./src/consensus/tx_verify.cpp
-        ./src/consensus/zerocoin_verify.cpp
-        ./src/evo/specialtx.cpp
         ./src/hash.cpp
         ./src/key.cpp
-        ./src/key/crypter.cpp
-        ./src/key/keyutil.cpp
-        ./src/key/stealth.cpp
         ./src/key_io.cpp
         ./src/keystore.cpp
         ./src/netaddress.cpp
         ./src/netbase.cpp
-        ./src/netgroup.cpp
-        ./src/policy/feerate.cpp
         ./src/pubkey.cpp
         ./src/primitives/block.cpp
         ./src/primitives/transaction.cpp
         ./src/protocol.cpp
         ./src/scheduler.cpp
         ./src/script/interpreter.cpp
-        ./src/script/ismine.cpp
         ./src/script/script.cpp
         ./src/script/script_error.cpp
         ./src/script/sign.cpp
         ./src/script/standard.cpp
-        ./src/zsch/deterministicmint.cpp
-        ./src/zsch/zerocoin.cpp
+        ./src/spork.cpp
+        ./src/sporkdb.cpp
         )
-add_library(COMMON_A STATIC ${SchillingCoinHeaders} ${COMMON_SOURCES})
+add_library(COMMON_A STATIC ${BitcoinHeaders} ${COMMON_SOURCES})
 target_include_directories(COMMON_A PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/secp256k1/include
         ${CMAKE_CURRENT_SOURCE_DIR}/src/leveldb/include
@@ -543,31 +482,27 @@ set(UTIL_SOURCES
         ./src/compat/glibcxx_sanity.cpp
         ./src/chainparamsbase.cpp
         ./src/clientversion.cpp
+        ./src/fs.cpp
         ./src/logging.cpp
         ./src/random.cpp
-        ./src/stacktraces.cpp
-        ./src/support/cleanse.cpp
+        ./src/rpc/protocol.cpp
         ./src/sync.cpp
-        ./src/util.cpp
-        ./src/utilmoneystr.cpp
-        ./src/utilstrencodings.cpp
-        ./src/utiltime.cpp
-        ./src/util/exception.cpp
-        ./src/util/fs.cpp
-        ./src/util/signalinterrupt.cpp
-        ./src/util/thread.cpp
-        ./src/util/threadinterrupt.cpp
+        ./src/threadinterrupt.cpp
         ./src/util/threadnames.cpp
-        ./src/util/tokenpipe.cpp
+        ./src/util.cpp
+        ./src/utilstrencodings.cpp
+        ./src/utilmoneystr.cpp
+        ./src/utiltime.cpp
+        ./src/support/cleanse.cpp
         )
-add_library(UTIL_A STATIC ${SchillingCoinHeaders} ${UTIL_SOURCES})
+add_library(UTIL_A STATIC ${BitcoinHeaders} ${UTIL_SOURCES})
 target_include_directories(UTIL_A PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/univalue/include
         ${OPENSSL_INCLUDE_DIR}
         )
 
 set(CLI_A_SOURCES ./src/rpc/client.cpp)
-add_library(CLI_A STATIC ${SchillingCoinHeaders} ${CLI_A_SOURCES})
+add_library(CLI_A STATIC ${BitcoinHeaders} ${CLI_A_SOURCES})
 target_include_directories(CLI_A PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/univalue/include
         )
@@ -587,7 +522,7 @@ target_link_libraries(schillingcoin-cli
         CLI_A
         univalue
         UTIL_A
-        SCHILLINGCOIN_CRYPTO_A
+        BITCOIN_CRYPTO_A
         ${Boost_LIBRARIES} ${OPENSSL_LIBRARIES} ${LIBEVENT_LIB}
         )
 if($ENV{target} MATCHES "Windows")
@@ -603,9 +538,8 @@ add_dependencies(schillingcoin-tx libunivalue libsecp256k1)
 target_link_libraries(schillingcoin-tx
         univalue
         COMMON_A
-        ZEROCOIN_A
         UTIL_A
-        SCHILLINGCOIN_CRYPTO_A
+        BITCOIN_CRYPTO_A
         secp256k1
         ${Boost_LIBRARIES} ${OPENSSL_LIBRARIES} ${LIBEVENT_LIB}
         )
@@ -618,11 +552,11 @@ endif()
 
 link_directories(${CMAKE_BINARY_DIR})
 
-set(schillingcoind_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/init/schillingcoind.cpp ${CMAKE_CURRENT_SOURCE_DIR}/src/schillingcoind.cpp)
+set(schillingcoind_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/schillingcoind.cpp)
 if($ENV{target} MATCHES "Windows")
     list(APPEND schillingcoind_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/schillingcoind-res.rc)
 endif()
-add_executable(schillingcoind ${schillingcoind_SOURCES} ${SchillingCoinHeaders})
+add_executable(schillingcoind ${schillingcoind_SOURCES} ${BitcoinHeaders})
 add_dependencies(schillingcoind libunivalue libsecp256k1 leveldb leveldb_sse42 memenv)
 target_include_directories(schillingcoind PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/leveldb
@@ -635,9 +569,8 @@ target_link_libraries(schillingcoind
         WALLET_A
         COMMON_A
         univalue
-        ZEROCOIN_A
         UTIL_A
-        SCHILLINGCOIN_CRYPTO_A
+        BITCOIN_CRYPTO_A
         ${CMAKE_BINARY_DIR}/libleveldb.a
         ${CMAKE_BINARY_DIR}/libleveldb_sse42.a
         ${CMAKE_BINARY_DIR}/libmemenv.a

@@ -2,27 +2,28 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include "coincontroldialog.h"
-#include "consensus/amount.h"
-#include "guiutil.h"
-#include "optionsmodel.h"
-#include "qt/schillingcoin/addnewcontactdialog.h"
 #include "qt/schillingcoin/coldstakingwidget.h"
-#include "qt/schillingcoin/csrow.h"
 #include "qt/schillingcoin/forms/ui_coldstakingwidget.h"
-#include "qt/schillingcoin/furlistrow.h"
-#include "qt/schillingcoin/guitransactionsutils.h"
 #include "qt/schillingcoin/qtutils.h"
+#include "amount.h"
+#include "guiutil.h"
 #include "qt/schillingcoin/requestdialog.h"
-#include "qt/schillingcoin/sendconfirmdialog.h"
 #include "qt/schillingcoin/tooltipmenu.h"
-#include "wallet/coincontrol.h"
+#include "qt/schillingcoin/furlistrow.h"
+#include "qt/schillingcoin/sendconfirmdialog.h"
+#include "qt/schillingcoin/addnewcontactdialog.h"
+#include "qt/schillingcoin/guitransactionsutils.h"
 #include "walletmodel.h"
+#include "optionsmodel.h"
+#include "coincontroldialog.h"
+#include "coincontrol.h"
+#include "qt/schillingcoin/csrow.h"
 
 #define DECORATION_SIZE 70
 #define NUM_ITEMS 3
 #define LOAD_MIN_TIME_INTERVAL 15
 #define REQUEST_LOAD_TASK 1
+
 
 class CSDelegationHolder : public FurListRow<QWidget*>
 {

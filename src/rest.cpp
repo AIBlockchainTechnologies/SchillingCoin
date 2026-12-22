@@ -1,194 +1,119 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
-// Copyright (c) 2009-2026 The Bitcoin Core developers
-// Copyright (c) 2026 The SchillingCoin developers
+// Copyright (c) 2009-2014 The Bitcoin Core developers
+// Copyright (c) 2017-2019 The PIVX developers
+// Copyright (c) 2018-2020, 2026 The SchillingCoin developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <rest.h>
+#include "chain.h"
+#include "primitives/block.h"
+#include "primitives/transaction.h"
+#include "main.h"
+#include "httpserver.h"
+#include "rpc/server.h"
+#include "streams.h"
+#include "sync.h"
+#include "txmempool.h"
+#include "utilstrencodings.h"
+#include "version.h"
 
-#include <blockfilter.h>
-#include <chain.h>
-#include <coins.h>
-#include <consensus/params.h>
-#include <core_io.h>
-#include <crypto/hex_base.h>
-#include <flatfile.h>
-#include <httpserver.h>
-#include <index/blockfilterindex.h>
-#include <index/txindex.h>
-#include <node/blockstorage.h>
-#include <node/context.h>
-#include <node/transaction.h>
-#include <primitives/block.h>
-#include <primitives/transaction.h>
-#include <rpc/blockchain.h>
-#include <rpc/mempool.h>
-#include <rpc/protocol.h>
-#include <rpc/request.h>
-#include <rpc/server.h>
-#include <rpc/util.h>
-#include <serialize.h>
-#include <streams.h>
-#include <sync.h>
-#include <tinyformat.h>
-#include <txmempool.h>
-#include <uint256.h>
-#include <undo.h>
+#include <boost/algorithm/string.hpp>
+#include <boost/dynamic_bitset.hpp>
+
 #include <univalue.h>
-#include <util/any.h>
-#include <util/check.h>
-#include <util/overflow.h>
-#include <util/strencodings.h>
-#include <util/string.h>
-#include <validation.h>
-
-#include <any>
-#include <cstdint>
-#include <cstring>
-#include <ios>
-#include <memory>
-#include <optional>
-#include <span>
-#include <stdexcept>
-#include <string_view>
-#include <utility>
-#include <vector>
-
-using node::GetTransaction;
-using node::NodeContext;
 
 static const size_t MAX_GETUTXOS_OUTPOINTS = 15; //allow a max of 15 outpoints to be queried at once
-static constexpr unsigned int MAX_REST_HEADERS_RESULTS = 2000;
 
-// Cache-Control values for REST responses.
-/** Response bytes never change. One-day TTL limits staleness across software upgrades. */
-static constexpr const char* REST_CACHE_IMMUTABLE = "public, immutable, max-age=86400";
-/** Mutable, node-local, or error response; must not be cached. */
-static constexpr const char* REST_CACHE_NO_STORE = "no-store";
+enum RetFormat {
+    RF_UNDEF,
+    RF_BINARY,
+    RF_HEX,
+    RF_JSON,
+};
 
 static const struct {
-    RESTResponseFormat rf;
+    enum RetFormat rf;
     const char* name;
 } rf_names[] = {
-      {RESTResponseFormat::UNDEF, ""},
-      {RESTResponseFormat::BINARY, "bin"},
-      {RESTResponseFormat::HEX, "hex"},
-      {RESTResponseFormat::JSON, "json"},
+      {RF_UNDEF, ""},
+      {RF_BINARY, "bin"},
+      {RF_HEX, "hex"},
+      {RF_JSON, "json"},
 };
 
 struct CCoin {
     uint32_t nHeight;
     CTxOut out;
 
-    CCoin() : nHeight(0) {}
-    explicit CCoin(Coin&& in) : nHeight(in.nHeight), out(std::move(in.out)) {}
+    ADD_SERIALIZE_METHODS;
 
-    SERIALIZE_METHODS(CCoin, obj)
+    CCoin() : nHeight(0) {}
+
+    CCoin(Coin&& in)
+        : nHeight(in.nHeight),
+          out(std::move(in.out))
+    {
+    }
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
     {
         uint32_t nTxVerDummy = 0;
-        READWRITE(nTxVerDummy, obj.nHeight, obj.out);
+        READWRITE(nTxVerDummy);
+        READWRITE(nHeight);
+        READWRITE(out);
     }
 };
 
+extern void TxToJSON(const CTransaction& tx, const uint256 hashBlock, UniValue& entry);
+extern UniValue blockToJSON(const CBlock& block, const CBlockIndex* blockindex, bool txDetails = false);
+extern UniValue mempoolInfoToJSON();
+extern UniValue mempoolToJSON(bool fVerbose = false);
+extern void ScriptPubKeyToJSON(const CScript& scriptPubKey, UniValue& out, bool fIncludeHex);
+extern UniValue blockheaderToJSON(const CBlockIndex* blockindex);
+
 static bool RESTERR(HTTPRequest* req, enum HTTPStatusCode status, std::string message)
 {
-    req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
     req->WriteHeader("Content-Type", "text/plain");
     req->WriteReply(status, message + "\r\n");
     return false;
 }
 
-/**
- * Get the node context.
- *
- * @param[in]  req  The HTTP request, whose status code will be set if node
- *                  context is not found.
- * @returns         Pointer to the node context or nullptr if not found.
- */
-static NodeContext* GetNodeContext(const std::any& context, HTTPRequest* req)
+static enum RetFormat ParseDataFormat(std::vector<std::string>& params, const std::string& strReq)
 {
-    auto node_context = util::AnyPtr<NodeContext>(context);
-    if (!node_context) {
-        RESTERR(req, HTTP_INTERNAL_SERVER_ERROR, STR_INTERNAL_BUG("Node context not found!"));
-        return nullptr;
-    }
-    return node_context;
-}
-
-/**
- * Get the node context mempool.
- *
- * @param[in]  req The HTTP request, whose status code will be set if node
- *                 context mempool is not found.
- * @returns        Pointer to the mempool or nullptr if no mempool found.
- */
-static CTxMemPool* GetMemPool(const std::any& context, HTTPRequest* req)
-{
-    auto node_context = util::AnyPtr<NodeContext>(context);
-    if (!node_context || !node_context->mempool) {
-        RESTERR(req, HTTP_NOT_FOUND, "Mempool disabled or instance not found");
-        return nullptr;
-    }
-    return node_context->mempool.get();
-}
-
-/**
- * Get the node context chainstatemanager.
- *
- * @param[in]  req The HTTP request, whose status code will be set if node
- *                 context chainstatemanager is not found.
- * @returns        Pointer to the chainstatemanager or nullptr if none found.
- */
-static ChainstateManager* GetChainman(const std::any& context, HTTPRequest* req)
-{
-    auto node_context = util::AnyPtr<NodeContext>(context);
-    if (!node_context || !node_context->chainman) {
-        RESTERR(req, HTTP_INTERNAL_SERVER_ERROR, STR_INTERNAL_BUG("Chainman disabled or instance not found!"));
-        return nullptr;
-    }
-    return node_context->chainman.get();
-}
-
-RESTResponseFormat ParseDataFormat(std::string& param, const std::string& strReq)
-{
-    // Remove query string (if any, separated with '?') as it should not interfere with
-    // parsing param and data format
-    param = strReq.substr(0, strReq.rfind('?'));
-    const std::string::size_type pos_format{param.rfind('.')};
-
-    // No format string is found
-    if (pos_format == std::string::npos) {
-        return RESTResponseFormat::UNDEF;
+    boost::split(params, strReq, boost::is_any_of("."));
+    if (params.size() > 1) {
+        for (unsigned int i = 0; i < ARRAYLEN(rf_names); i++)
+            if (params[1] == rf_names[i].name)
+                return rf_names[i].rf;
     }
 
-    // Match format string to available formats
-    const std::string suffix(param, pos_format + 1);
-    for (const auto& rf_name : rf_names) {
-        if (suffix == rf_name.name) {
-            param.erase(pos_format);
-            return rf_name.rf;
-        }
-    }
-
-    // If no suffix is found, return RESTResponseFormat::UNDEF and original string without query string
-    return RESTResponseFormat::UNDEF;
+    return rf_names[0].rf;
 }
 
 static std::string AvailableDataFormatsString()
 {
-    std::string formats;
-    for (const auto& rf_name : rf_names) {
-        if (strlen(rf_name.name) > 0) {
+    std::string formats = "";
+    for (unsigned int i = 0; i < ARRAYLEN(rf_names); i++)
+        if (strlen(rf_names[i].name) > 0) {
             formats.append(".");
-            formats.append(rf_name.name);
+            formats.append(rf_names[i].name);
             formats.append(", ");
         }
-    }
 
     if (formats.length() > 0)
         return formats.substr(0, formats.length() - 2);
 
     return formats;
+}
+
+static bool ParseHashStr(const std::string& strReq, uint256& v)
+{
+    if (!IsHex(strReq) || (strReq.size() != 64))
+        return false;
+
+    v.SetHex(strReq);
+    return true;
 }
 
 static bool CheckWarmup(HTTPRequest* req)
@@ -199,598 +124,172 @@ static bool CheckWarmup(HTTPRequest* req)
     return true;
 }
 
-static bool rest_headers(const std::any& context,
-                         HTTPRequest* req,
-                         const std::string& uri_part)
+static bool rest_headers(HTTPRequest* req,
+                         const std::string& strURIPart)
 {
     if (!CheckWarmup(req))
         return false;
-    std::string param;
-    const RESTResponseFormat rf = ParseDataFormat(param, uri_part);
-    std::vector<std::string> path = util::SplitString(param, '/');
+    std::vector<std::string> params;
+    const RetFormat rf = ParseDataFormat(params, strURIPart);
+    std::vector<std::string> path;
+    boost::split(path, params[0], boost::is_any_of("/"));
 
-    std::string raw_count;
-    std::string hashStr;
-    if (path.size() == 2) {
-        // deprecated path: /rest/headers/<count>/<hash>
-        hashStr = path[1];
-        raw_count = path[0];
-    } else if (path.size() == 1) {
-        // new path with query parameter: /rest/headers/<hash>?count=<count>
-        hashStr = path[0];
-        try {
-            raw_count = req->GetQueryParameter("count").value_or("5");
-        } catch (const std::runtime_error& e) {
-            return RESTERR(req, HTTP_BAD_REQUEST, e.what());
-        }
-    } else {
-        return RESTERR(req, HTTP_BAD_REQUEST, "Invalid URI format. Expected /rest/headers/<hash>.<ext>?count=<count>");
-    }
+    if (path.size() != 2)
+        return RESTERR(req, HTTP_BAD_REQUEST, "No header count specified. Use /rest/headers/<count>/<hash>.<ext>.");
 
-    const auto parsed_count{ToIntegral<size_t>(raw_count)};
-    if (!parsed_count.has_value() || *parsed_count < 1 || *parsed_count > MAX_REST_HEADERS_RESULTS) {
-        return RESTERR(req, HTTP_BAD_REQUEST, strprintf("Header count is invalid or out of acceptable range (1-%u): %s", MAX_REST_HEADERS_RESULTS, raw_count));
-    }
+    long count = strtol(path[0].c_str(), NULL, 10);
+    if (count < 1 || count > 2000)
+        return RESTERR(req, HTTP_BAD_REQUEST, "Header count out of range: " + path[0]);
 
-    auto hash{uint256::FromHex(hashStr)};
-    if (!hash) {
+    std::string hashStr = path[1];
+    uint256 hash;
+    if (!ParseHashStr(hashStr, hash))
         return RESTERR(req, HTTP_BAD_REQUEST, "Invalid hash: " + hashStr);
-    }
 
-    const NodeContext* const node = GetNodeContext(context, req);
-    if (!node || !node->chainlocks) return false;
-
-    const CBlockIndex* tip = nullptr;
-    std::vector<const CBlockIndex*> headers;
-    headers.reserve(*parsed_count);
-    ChainstateManager* maybe_chainman = GetChainman(context, req);
-    if (!maybe_chainman) return false;
-    ChainstateManager& chainman = *maybe_chainman;
+    std::vector<const CBlockIndex *> headers;
+    headers.reserve(count);
     {
         LOCK(cs_main);
-        CChain& active_chain = chainman.ActiveChain();
-        tip = active_chain.Tip();
-        const CBlockIndex* pindex{chainman.m_blockman.LookupBlockIndex(*hash)};
-        while (pindex != nullptr && active_chain.Contains(pindex)) {
+        BlockMap::const_iterator it = mapBlockIndex.find(hash);
+        const CBlockIndex *pindex = (it != mapBlockIndex.end()) ? it->second : NULL;
+        while (pindex != NULL && chainActive.Contains(pindex)) {
             headers.push_back(pindex);
-            if (headers.size() == *parsed_count) {
+            if (headers.size() == (unsigned long)count)
                 break;
-            }
-            pindex = active_chain.Next(pindex);
+            pindex = chainActive.Next(pindex);
         }
+    }
+
+    CDataStream ssHeader(SER_NETWORK, PROTOCOL_VERSION);
+    for (const CBlockIndex *pindex : headers) {
+        ssHeader << pindex->GetBlockHeader();
     }
 
     switch (rf) {
-    case RESTResponseFormat::BINARY: {
-        DataStream ssHeader{};
-        for (const CBlockIndex *pindex : headers) {
-            ssHeader << pindex->GetBlockHeader();
-        }
-
-        // Do not cache because chain extensions and reorgs can affect the response.
-        req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
+    case RF_BINARY: {
+        std::string binaryHeader = ssHeader.str();
         req->WriteHeader("Content-Type", "application/octet-stream");
-        req->WriteReply(HTTP_OK, ssHeader.str());
+        req->WriteReply(HTTP_OK, binaryHeader);
         return true;
     }
 
-    case RESTResponseFormat::HEX: {
-        DataStream ssHeader{};
-        for (const CBlockIndex *pindex : headers) {
-            ssHeader << pindex->GetBlockHeader();
-        }
-
-        const std::string strHex{HexStr(ssHeader) + "\n"};
-        req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
+    case RF_HEX: {
+        std::string strHex = HexStr(ssHeader.begin(), ssHeader.end()) + "\n";
         req->WriteHeader("Content-Type", "text/plain");
         req->WriteReply(HTTP_OK, strHex);
         return true;
     }
-    case RESTResponseFormat::JSON: {
+    case RF_JSON: {
         UniValue jsonHeaders(UniValue::VARR);
-        for (const CBlockIndex* pindex : headers) {
-            jsonHeaders.push_back(blockheaderToJSON(tip, pindex, *node->chainlocks));
+        for (const CBlockIndex *pindex : headers) {
+            jsonHeaders.push_back(blockheaderToJSON(pindex));
         }
         std::string strJSON = jsonHeaders.write() + "\n";
-        req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
         req->WriteHeader("Content-Type", "application/json");
         req->WriteReply(HTTP_OK, strJSON);
         return true;
     }
     default: {
-        return RESTERR(req, HTTP_NOT_FOUND, "output format not found (available: " + AvailableDataFormatsString() + ")");
+        return RESTERR(req, HTTP_NOT_FOUND, "output format not found (available: .bin, .hex)");
     }
     }
+
+    // not reached
+    return true; // continue to process further HTTP reqs on this cxn
 }
 
-/**
- * Serialize spent outputs as a list of per-transaction CTxOut lists using binary format.
- */
-static void SerializeBlockUndo(DataStream& stream, const CBlockUndo& block_undo)
-{
-    WriteCompactSize(stream, block_undo.vtxundo.size() + 1);
-    WriteCompactSize(stream, 0); // block_undo.vtxundo doesn't contain coinbase tx
-    for (const CTxUndo& tx_undo : block_undo.vtxundo) {
-        WriteCompactSize(stream, tx_undo.vprevout.size());
-        for (const Coin& coin : tx_undo.vprevout) {
-            coin.out.Serialize(stream);
-        }
-    }
-}
-
-/**
- * Serialize spent outputs as a list of per-transaction CTxOut lists using JSON format.
- */
-static void BlockUndoToJSON(const CBlockUndo& block_undo, UniValue& result)
-{
-    result.push_back({UniValue::VARR}); // block_undo.vtxundo doesn't contain coinbase tx
-    for (const CTxUndo& tx_undo : block_undo.vtxundo) {
-        UniValue tx_prevouts(UniValue::VARR);
-        for (const Coin& coin : tx_undo.vprevout) {
-            UniValue prevout(UniValue::VOBJ);
-            prevout.pushKV("value", ValueFromAmount(coin.out.nValue));
-
-            UniValue script_pub_key(UniValue::VOBJ);
-            ScriptToUniv(coin.out.scriptPubKey, /*out=*/script_pub_key, /*include_hex=*/true, /*include_address=*/true);
-            prevout.pushKV("scriptPubKey", std::move(script_pub_key));
-
-            tx_prevouts.push_back(std::move(prevout));
-        }
-        result.push_back(std::move(tx_prevouts));
-    }
-}
-
-static bool rest_spent_txouts(const std::any& context, HTTPRequest* req, const std::string& uri_part)
-{
-    if (!CheckWarmup(req)) {
-        return false;
-    }
-    std::string param;
-    const RESTResponseFormat rf = ParseDataFormat(param, uri_part);
-    std::vector<std::string> path = util::SplitString(param, '/');
-
-    std::string hashStr;
-    if (path.size() == 1) {
-        // path with query parameter: /rest/spenttxouts/<hash>
-        hashStr = path[0];
-    } else {
-        return RESTERR(req, HTTP_BAD_REQUEST, "Invalid URI format. Expected /rest/spenttxouts/<hash>.<ext>");
-    }
-
-    auto hash{uint256::FromHex(hashStr)};
-    if (!hash) {
-        return RESTERR(req, HTTP_BAD_REQUEST, "Invalid hash: " + hashStr);
-    }
-
-    ChainstateManager* chainman = GetChainman(context, req);
-    if (!chainman) {
-        return false;
-    }
-
-    const CBlockIndex* pblockindex = WITH_LOCK(cs_main, return chainman->m_blockman.LookupBlockIndex(*hash));
-    if (!pblockindex) {
-        return RESTERR(req, HTTP_NOT_FOUND, hashStr + " not found");
-    }
-
-    CBlockUndo block_undo;
-    if (pblockindex->nHeight > 0 && !node::UndoReadFromDisk(block_undo, pblockindex)) {
-        return RESTERR(req, HTTP_NOT_FOUND, hashStr + " undo not available");
-    }
-
-    switch (rf) {
-    case RESTResponseFormat::BINARY: {
-        DataStream ssSpentResponse{};
-        SerializeBlockUndo(ssSpentResponse, block_undo);
-
-        req->WriteHeader("Cache-Control", REST_CACHE_IMMUTABLE);
-        req->WriteHeader("Content-Type", "application/octet-stream");
-        req->WriteReply(HTTP_OK, ssSpentResponse.str());
-        return true;
-    }
-
-    case RESTResponseFormat::HEX: {
-        DataStream ssSpentResponse{};
-        SerializeBlockUndo(ssSpentResponse, block_undo);
-
-        const std::string strHex{HexStr(ssSpentResponse) + "\n"};
-
-        req->WriteHeader("Cache-Control", REST_CACHE_IMMUTABLE);
-        req->WriteHeader("Content-Type", "text/plain");
-        req->WriteReply(HTTP_OK, strHex);
-        return true;
-    }
-
-    case RESTResponseFormat::JSON: {
-        UniValue result(UniValue::VARR);
-        BlockUndoToJSON(block_undo, result);
-        std::string strJSON = result.write() + "\n";
-        req->WriteHeader("Cache-Control", REST_CACHE_IMMUTABLE);
-        req->WriteHeader("Content-Type", "application/json");
-        req->WriteReply(HTTP_OK, strJSON);
-        return true;
-    }
-
-    default: {
-        return RESTERR(req, HTTP_NOT_FOUND, "output format not found (available: " + AvailableDataFormatsString() + ")");
-    }
-    }
-}
-
-/**
- * This handler is used by multiple HTTP endpoints:
- * - `/block/` via `rest_block_extended()`
- * - `/block/notxdetails/` via `rest_block_notxdetails()`
- * - `/blockpart/` via `rest_block_part()` (doesn't support JSON response, so `tx_verbosity` is unset)
- */
-static bool rest_block(const std::any& context,
-                       HTTPRequest* req,
-                       const std::string& uri_part,
-                       std::optional<TxVerbosity> tx_verbosity,
-                       std::optional<std::pair<size_t, size_t>> block_part = std::nullopt)
+static bool rest_block(HTTPRequest* req,
+                       const std::string& strURIPart,
+                       bool showTxDetails)
 {
     if (!CheckWarmup(req))
         return false;
-    std::string hashStr;
-    const RESTResponseFormat rf = ParseDataFormat(hashStr, uri_part);
+    std::vector<std::string> params;
+    const RetFormat rf = ParseDataFormat(params, strURIPart);
 
-    auto hash{uint256::FromHex(hashStr)};
-    if (!hash) {
+    std::string hashStr = params[0];
+    uint256 hash;
+    if (!ParseHashStr(hashStr, hash))
         return RESTERR(req, HTTP_BAD_REQUEST, "Invalid hash: " + hashStr);
-    }
 
-    FlatFilePos pos{};
-    const CBlockIndex* pblockindex = nullptr;
-    const CBlockIndex* tip = nullptr;
-    ChainstateManager* maybe_chainman = GetChainman(context, req);
-    if (!maybe_chainman) return false;
-    ChainstateManager& chainman = *maybe_chainman;
+    CBlock block;
+    CBlockIndex* pblockindex = NULL;
     {
         LOCK(cs_main);
-        tip = chainman.ActiveChain().Tip();
-        pblockindex = chainman.m_blockman.LookupBlockIndex(*hash);
-        if (!pblockindex) {
+        if (mapBlockIndex.count(hash) == 0)
             return RESTERR(req, HTTP_NOT_FOUND, hashStr + " not found");
-        }
-        if (!(pblockindex->nStatus & BLOCK_HAVE_DATA)) {
-            if (chainman.m_blockman.IsBlockPruned(pblockindex)) {
-                return RESTERR(req, HTTP_NOT_FOUND, hashStr + " not available (pruned data)");
-            }
-            return RESTERR(req, HTTP_NOT_FOUND, hashStr + " not available (not fully downloaded)");
-        }
-        pos = pblockindex->GetBlockPos();
+
+        pblockindex = mapBlockIndex[hash];
+        if (!(pblockindex->nStatus & BLOCK_HAVE_DATA) && pblockindex->nTx > 0)
+            return RESTERR(req, HTTP_NOT_FOUND, hashStr + " not available (pruned data)");
+
+        if (!ReadBlockFromDisk(block, pblockindex))
+            return RESTERR(req, HTTP_NOT_FOUND, hashStr + " not found");
     }
 
-    const auto block_data{chainman.m_blockman.ReadRawBlock(pos, block_part)};
-    if (!block_data) {
-        switch (block_data.error()) {
-        case node::ReadRawError::IO: return RESTERR(req, HTTP_INTERNAL_SERVER_ERROR, "I/O error reading " + hashStr);
-        case node::ReadRawError::BadPartRange:
-            assert(block_part);
-            return RESTERR(req, HTTP_BAD_REQUEST, strprintf("Bad block part offset/size %d/%d for %s", block_part->first, block_part->second, hashStr));
-        } // no default case, so the compiler can warn about missing cases
-        assert(false);
-    }
+    CDataStream ssBlock(SER_NETWORK, PROTOCOL_VERSION);
+    ssBlock << block;
 
     switch (rf) {
-    case RESTResponseFormat::BINARY: {
-        req->WriteHeader("Cache-Control", REST_CACHE_IMMUTABLE);
+    case RF_BINARY: {
+        std::string binaryBlock = ssBlock.str();
         req->WriteHeader("Content-Type", "application/octet-stream");
-        req->WriteReply(HTTP_OK, std::string{
-                reinterpret_cast<const char*>(block_data->data()),
-                block_data->size()});
+        req->WriteReply(HTTP_OK, binaryBlock);
         return true;
     }
 
-    case RESTResponseFormat::HEX: {
-        const std::string strHex{HexStr(*block_data) + "\n"};
-        req->WriteHeader("Cache-Control", REST_CACHE_IMMUTABLE);
+    case RF_HEX: {
+        std::string strHex = HexStr(ssBlock.begin(), ssBlock.end()) + "\n";
         req->WriteHeader("Content-Type", "text/plain");
         req->WriteReply(HTTP_OK, strHex);
         return true;
     }
 
-    case RESTResponseFormat::JSON: {
-        if (tx_verbosity) {
-            const NodeContext* const node = GetNodeContext(context, req);
-            if (!node || !node->chainlocks || !node->isman) return false;
-
-            CBlock block{};
-            SpanReader{
-                SER_NETWORK,
-                PROTOCOL_VERSION,
-                Span<const uint8_t>{
-                    reinterpret_cast<const uint8_t*>(block_data->data()),
-                    block_data->size()}} >> block;
-
-            UniValue objBlock = blockToJSON(
-                chainman.m_blockman,
-                block,
-                tip,
-                pblockindex,
-                *node->chainlocks,
-                *node->isman,
-                *tx_verbosity);
-
-            std::string strJSON = objBlock.write() + "\n";
-            req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
-            req->WriteHeader("Content-Type", "application/json");
-            req->WriteReply(HTTP_OK, strJSON);
-            return true;
-        }
-        return RESTERR(req, HTTP_BAD_REQUEST, "JSON output is not supported for this request type");
-    }
-
-    default: {
-        return RESTERR(req, HTTP_NOT_FOUND, "output format not found (available: " + AvailableDataFormatsString() + ")");
-    }
-    }
-}
-
-static bool rest_block_extended(const std::any& context, HTTPRequest* req, const std::string& uri_part)
-{
-    return rest_block(context, req, uri_part, TxVerbosity::SHOW_DETAILS_AND_PREVOUT);
-}
-
-static bool rest_block_notxdetails(const std::any& context, HTTPRequest* req, const std::string& uri_part)
-{
-    return rest_block(context, req, uri_part, TxVerbosity::SHOW_TXID);
-}
-
-static bool rest_block_part(const std::any& context, HTTPRequest* req, const std::string& uri_part)
-{
-    try {
-        if (const auto opt_offset{ToIntegral<size_t>(req->GetQueryParameter("offset").value_or(""))}) {
-            if (const auto opt_size{ToIntegral<size_t>(req->GetQueryParameter("size").value_or(""))}) {
-                return rest_block(context, req, uri_part,
-                                  /*tx_verbosity=*/std::nullopt,
-                                  /*block_part=*/{{*opt_offset, *opt_size}});
-            } else {
-                return RESTERR(req, HTTP_BAD_REQUEST, "Block part size missing or invalid");
-            }
-        } else {
-            return RESTERR(req, HTTP_BAD_REQUEST, "Block part offset missing or invalid");
-        }
-    } catch (const std::runtime_error& e) {
-        return RESTERR(req, HTTP_BAD_REQUEST, e.what());
-    }
-}
-
-static bool rest_filter_header(const std::any& context, HTTPRequest* req, const std::string& uri_part)
-{
-    if (!CheckWarmup(req)) return false;
-
-    std::string param;
-    const RESTResponseFormat rf = ParseDataFormat(param, uri_part);
-
-    std::vector<std::string> uri_parts = util::SplitString(param, '/');
-    std::string raw_count;
-    std::string raw_blockhash;
-    if (uri_parts.size() == 3) {
-        // deprecated path: /rest/blockfilterheaders/<filtertype>/<count>/<blockhash>
-        raw_blockhash = uri_parts[2];
-        raw_count = uri_parts[1];
-    } else if (uri_parts.size() == 2) {
-        // new path with query parameter: /rest/blockfilterheaders/<filtertype>/<blockhash>?count=<count>
-        raw_blockhash = uri_parts[1];
-        try {
-            raw_count = req->GetQueryParameter("count").value_or("5");
-        } catch (const std::runtime_error& e) {
-            return RESTERR(req, HTTP_BAD_REQUEST, e.what());
-        }
-    } else {
-        return RESTERR(req, HTTP_BAD_REQUEST, "Invalid URI format. Expected /rest/blockfilterheaders/<filtertype>/<blockhash>.<ext>?count=<count>");
-    }
-
-    const auto parsed_count{ToIntegral<size_t>(raw_count)};
-    if (!parsed_count.has_value() || *parsed_count < 1 || *parsed_count > MAX_REST_HEADERS_RESULTS) {
-        return RESTERR(req, HTTP_BAD_REQUEST, strprintf("Header count is invalid or out of acceptable range (1-%u): %s", MAX_REST_HEADERS_RESULTS, raw_count));
-    }
-
-    auto block_hash{uint256::FromHex(raw_blockhash)};
-    if (!block_hash) {
-        return RESTERR(req, HTTP_BAD_REQUEST, "Invalid hash: " + raw_blockhash);
-    }
-
-    BlockFilterType filtertype;
-    if (!BlockFilterTypeByName(uri_parts[0], filtertype)) {
-        return RESTERR(req, HTTP_BAD_REQUEST, "Unknown filtertype " + uri_parts[0]);
-    }
-
-    BlockFilterIndex* index = GetBlockFilterIndex(filtertype);
-    if (!index) {
-        return RESTERR(req, HTTP_BAD_REQUEST, "Index is not enabled for filtertype " + uri_parts[0]);
-    }
-
-    std::vector<const CBlockIndex*> headers;
-    headers.reserve(*parsed_count);
-    {
-        ChainstateManager* maybe_chainman = GetChainman(context, req);
-        if (!maybe_chainman) return false;
-        ChainstateManager& chainman = *maybe_chainman;
-        LOCK(cs_main);
-        CChain& active_chain = chainman.ActiveChain();
-        const CBlockIndex* pindex{chainman.m_blockman.LookupBlockIndex(*block_hash)};
-        while (pindex != nullptr && active_chain.Contains(pindex)) {
-            headers.push_back(pindex);
-            if (headers.size() == *parsed_count)
-                break;
-            pindex = active_chain.Next(pindex);
-        }
-    }
-
-    bool index_ready = index->BlockUntilSyncedToCurrentChain();
-
-    std::vector<uint256> filter_headers;
-    filter_headers.reserve(*parsed_count);
-    for (const CBlockIndex* pindex : headers) {
-        uint256 filter_header;
-        if (!index->LookupFilterHeader(pindex, filter_header)) {
-            std::string errmsg = "Filter not found.";
-
-            if (!index_ready) {
-                errmsg += " Block filters are still in the process of being indexed.";
-            } else {
-                errmsg += " This error is unexpected and indicates index corruption.";
-            }
-
-            return RESTERR(req, HTTP_NOT_FOUND, errmsg);
-        }
-        filter_headers.push_back(filter_header);
-    }
-
-    switch (rf) {
-    case RESTResponseFormat::BINARY: {
-        DataStream ssHeader{};
-        for (const uint256& header : filter_headers) {
-            ssHeader << header;
-        }
-
-        // Do not cache because chain extensions and reorgs can affect the response.
-        req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
-        req->WriteHeader("Content-Type", "application/octet-stream");
-        req->WriteReply(HTTP_OK, ssHeader.str());
-        return true;
-    }
-    case RESTResponseFormat::HEX: {
-        DataStream ssHeader{};
-        for (const uint256& header : filter_headers) {
-            ssHeader << header;
-        }
-
-        const std::string strHex{HexStr(ssHeader) + "\n"};
-        req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
-        req->WriteHeader("Content-Type", "text/plain");
-        req->WriteReply(HTTP_OK, strHex);
-        return true;
-    }
-    case RESTResponseFormat::JSON: {
-        UniValue jsonHeaders(UniValue::VARR);
-        for (const uint256& header : filter_headers) {
-            jsonHeaders.push_back(header.GetHex());
-        }
-
-        std::string strJSON = jsonHeaders.write() + "\n";
-        req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
+    case RF_JSON: {
+        UniValue objBlock = blockToJSON(block, pblockindex, showTxDetails);
+        std::string strJSON = objBlock.write() + "\n";
         req->WriteHeader("Content-Type", "application/json");
         req->WriteReply(HTTP_OK, strJSON);
         return true;
     }
+
     default: {
         return RESTERR(req, HTTP_NOT_FOUND, "output format not found (available: " + AvailableDataFormatsString() + ")");
     }
     }
+
+    // not reached
+    return true; // continue to process further HTTP reqs on this cxn
 }
 
-static bool rest_block_filter(const std::any& context, HTTPRequest* req, const std::string& uri_part)
+static bool rest_block_extended(HTTPRequest* req, const std::string& strURIPart)
 {
-    if (!CheckWarmup(req)) return false;
-
-    std::string param;
-    const RESTResponseFormat rf = ParseDataFormat(param, uri_part);
-
-    // request is sent over URI scheme /rest/blockfilter/filtertype/blockhash
-    std::vector<std::string> uri_parts = util::SplitString(param, '/');
-    if (uri_parts.size() != 2) {
-        return RESTERR(req, HTTP_BAD_REQUEST, "Invalid URI format. Expected /rest/blockfilter/<filtertype>/<blockhash>");
-    }
-
-    auto block_hash{uint256::FromHex(uri_parts[1])};
-    if (!block_hash) {
-        return RESTERR(req, HTTP_BAD_REQUEST, "Invalid hash: " + uri_parts[1]);
-    }
-
-    BlockFilterType filtertype;
-    if (!BlockFilterTypeByName(uri_parts[0], filtertype)) {
-        return RESTERR(req, HTTP_BAD_REQUEST, "Unknown filtertype " + uri_parts[0]);
-    }
-
-    BlockFilterIndex* index = GetBlockFilterIndex(filtertype);
-    if (!index) {
-        return RESTERR(req, HTTP_BAD_REQUEST, "Index is not enabled for filtertype " + uri_parts[0]);
-    }
-
-    const CBlockIndex* block_index;
-    bool block_was_connected;
-    {
-        ChainstateManager* maybe_chainman = GetChainman(context, req);
-        if (!maybe_chainman) return false;
-        ChainstateManager& chainman = *maybe_chainman;
-        LOCK(cs_main);
-        block_index = chainman.m_blockman.LookupBlockIndex(*block_hash);
-        if (!block_index) {
-            return RESTERR(req, HTTP_NOT_FOUND, uri_parts[1] + " not found");
-        }
-        block_was_connected = block_index->IsValid(BLOCK_VALID_SCRIPTS);
-    }
-
-    bool index_ready = index->BlockUntilSyncedToCurrentChain();
-
-    BlockFilter filter;
-    if (!index->LookupFilter(block_index, filter)) {
-        std::string errmsg = "Filter not found.";
-
-        if (!block_was_connected) {
-            errmsg += " Block was not connected to active chain.";
-        } else if (!index_ready) {
-            errmsg += " Block filters are still in the process of being indexed.";
-        } else {
-            errmsg += " This error is unexpected and indicates index corruption.";
-        }
-
-        return RESTERR(req, HTTP_NOT_FOUND, errmsg);
-    }
-
-    switch (rf) {
-    case RESTResponseFormat::BINARY: {
-        DataStream ssResp{};
-        ssResp << filter;
-
-        req->WriteHeader("Cache-Control", REST_CACHE_IMMUTABLE);
-        req->WriteHeader("Content-Type", "application/octet-stream");
-        req->WriteReply(HTTP_OK, ssResp.str());
-        return true;
-    }
-    case RESTResponseFormat::HEX: {
-        DataStream ssResp{};
-        ssResp << filter;
-
-        const std::string strHex{HexStr(ssResp) + "\n"};
-        req->WriteHeader("Cache-Control", REST_CACHE_IMMUTABLE);
-        req->WriteHeader("Content-Type", "text/plain");
-        req->WriteReply(HTTP_OK, strHex);
-        return true;
-    }
-    case RESTResponseFormat::JSON: {
-        UniValue ret(UniValue::VOBJ);
-        ret.pushKV("filter", HexStr(filter.GetEncodedFilter()));
-        std::string strJSON = ret.write() + "\n";
-        req->WriteHeader("Cache-Control", REST_CACHE_IMMUTABLE);
-        req->WriteHeader("Content-Type", "application/json");
-        req->WriteReply(HTTP_OK, strJSON);
-        return true;
-    }
-    default: {
-        return RESTERR(req, HTTP_NOT_FOUND, "output format not found (available: " + AvailableDataFormatsString() + ")");
-    }
-    }
+    return rest_block(req, strURIPart, true);
 }
 
-static bool rest_chaininfo(const std::any& context, HTTPRequest* req, const std::string& uri_part)
+static bool rest_block_notxdetails(HTTPRequest* req, const std::string& strURIPart)
+{
+    return rest_block(req, strURIPart, false);
+}
+
+static bool rest_chaininfo(HTTPRequest* req, const std::string& strURIPart)
 {
     if (!CheckWarmup(req))
         return false;
-    std::string param;
-    const RESTResponseFormat rf = ParseDataFormat(param, uri_part);
+
+    std::vector<std::string> params;
+    const RetFormat rf = ParseDataFormat(params, strURIPart);
+
     switch (rf) {
-    case RESTResponseFormat::JSON: {
-        NodeContext* const node = GetNodeContext(context, req);
-        if (!node) return false;
-        JSONRPCRequest jsonRequest;
-        jsonRequest.context = std::ref(*node);
-        jsonRequest.params = UniValue(UniValue::VARR);
-        UniValue chainInfoObject = getblockchaininfo().HandleRequest(jsonRequest);
+    case RF_JSON: {
+        JSONRPCRequest rpcRequest;
+        rpcRequest.params = UniValue(UniValue::VARR);
+        rpcRequest.fHelp = false;
+        rpcRequest.URI = req->GetURI();
+
+        UniValue chainInfoObject = getblockchaininfo(rpcRequest);
         std::string strJSON = chainInfoObject.write() + "\n";
-        req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
+
         req->WriteHeader("Content-Type", "application/json");
         req->WriteReply(HTTP_OK, strJSON);
         return true;
@@ -799,524 +298,322 @@ static bool rest_chaininfo(const std::any& context, HTTPRequest* req, const std:
         return RESTERR(req, HTTP_NOT_FOUND, "output format not found (available: json)");
     }
     }
+
+    // not reached
+    return true; // continue to process further HTTP reqs on this cxn
 }
 
-RPCHelpMan getdeploymentinfo();
-
-static bool rest_deploymentinfo(const std::any& context, HTTPRequest* req, const std::string& str_uri_part)
-{
-    if (!CheckWarmup(req)) return false;
-    std::string hash_str;
-    const RESTResponseFormat rf = ParseDataFormat(hash_str, str_uri_part);
-    const bool current_tip{hash_str.empty()};
-    switch (rf) {
-    case RESTResponseFormat::JSON: {
-        NodeContext* const node = GetNodeContext(context, req);
-        if (!node) return false;
-        JSONRPCRequest jsonRequest;
-        jsonRequest.context = std::ref(*node);
-        jsonRequest.params = UniValue(UniValue::VARR);
-        if (!current_tip) {
-            auto hash{uint256::FromHex(hash_str)};
-            if (!hash) {
-                return RESTERR(req, HTTP_BAD_REQUEST, "Invalid hash: " + hash_str);
-            }
-            const ChainstateManager* chainman = GetChainman(context, req);
-            if (!chainman) return false;
-            if (!WITH_LOCK(::cs_main, return chainman->m_blockman.LookupBlockIndex(*hash))) {
-                return RESTERR(req, HTTP_BAD_REQUEST, "Block not found");
-            }
-            jsonRequest.params.push_back(hash_str);
-        }
-        req->WriteHeader("Cache-Control", current_tip ? REST_CACHE_NO_STORE : REST_CACHE_IMMUTABLE);
-        req->WriteHeader("Content-Type", "application/json");
-        req->WriteReply(HTTP_OK, getdeploymentinfo().HandleRequest(jsonRequest).write() + "\n");
-        return true;
-    }
-    default: {
-        return RESTERR(req, HTTP_NOT_FOUND, "output format not found (available: json)");
-    }
-    }
-}
-
-static bool rest_mempool(const std::any& context, HTTPRequest* req, const std::string& str_uri_part)
+static bool rest_mempool_info(HTTPRequest* req, const std::string& strURIPart)
 {
     if (!CheckWarmup(req))
         return false;
-
-    std::string param;
-    const RESTResponseFormat rf = ParseDataFormat(param, str_uri_part);
-    if (param != "contents" && param != "info") {
-        return RESTERR(req, HTTP_BAD_REQUEST, "Invalid URI format. Expected /rest/mempool/<info|contents>.json");
-    }
-
-    const CTxMemPool* mempool = GetMemPool(context, req);
-    if (!mempool) return false;
+    std::vector<std::string> params;
+    const RetFormat rf = ParseDataFormat(params, strURIPart);
 
     switch (rf) {
-    case RESTResponseFormat::JSON: {
-        std::string str_json;
-        if (param == "contents") {
-            std::string raw_verbose;
-            try {
-                raw_verbose = req->GetQueryParameter("verbose").value_or("true");
-            } catch (const std::runtime_error& e) {
-                return RESTERR(req, HTTP_BAD_REQUEST, e.what());
-            }
-            if (raw_verbose != "true" && raw_verbose != "false") {
-                return RESTERR(req, HTTP_BAD_REQUEST, "The \"verbose\" query parameter must be either \"true\" or \"false\".");
-            }
-            std::string raw_mempool_sequence;
-            try {
-                raw_mempool_sequence = req->GetQueryParameter("mempool_sequence").value_or("false");
-            } catch (const std::runtime_error& e) {
-                return RESTERR(req, HTTP_BAD_REQUEST, e.what());
-            }
-            if (raw_mempool_sequence != "true" && raw_mempool_sequence != "false") {
-                return RESTERR(req, HTTP_BAD_REQUEST, "The \"mempool_sequence\" query parameter must be either \"true\" or \"false\".");
-            }
-            const bool verbose{raw_verbose == "true"};
-            const bool mempool_sequence{raw_mempool_sequence == "true"};
-            if (verbose && mempool_sequence) {
-                return RESTERR(req, HTTP_BAD_REQUEST, "Verbose results cannot contain mempool sequence values. (hint: set \"verbose=false\")");
-            }
-            const NodeContext* const node = GetNodeContext(context, req);
-            if (!node || !node->isman) return false;
-            str_json = MempoolToJSON(*mempool, node->isman.get(), verbose, mempool_sequence).write() + "\n";
-        } else {
-            const NodeContext* const node = GetNodeContext(context, req);
-            if (!node || !node->isman) return false;
-            str_json = MempoolInfoToJSON(*mempool, *node->isman).write() + "\n";
-        }
+    case RF_JSON: {
+        UniValue mempoolInfoObject = mempoolInfoToJSON();
 
-        req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
+        std::string strJSON = mempoolInfoObject.write() + "\n";
         req->WriteHeader("Content-Type", "application/json");
-        req->WriteReply(HTTP_OK, str_json);
+        req->WriteReply(HTTP_OK, strJSON);
         return true;
     }
     default: {
         return RESTERR(req, HTTP_NOT_FOUND, "output format not found (available: json)");
     }
     }
+
+    // not reached
+    return true; // continue to process further HTTP reqs on this cxn
 }
 
-static bool rest_tx(const std::any& context, HTTPRequest* req, const std::string& uri_part)
+static bool rest_mempool_contents(HTTPRequest* req, const std::string& strURIPart)
 {
-    if (!CheckWarmup(req)) {
+    if (!CheckWarmup(req))
         return false;
-    }
-
-    std::string hash_str;
-    const RESTResponseFormat rf = ParseDataFormat(hash_str, uri_part);
-
-    const auto hash{uint256::FromHex(hash_str)};
-    if (!hash) {
-        return RESTERR(req, HTTP_BAD_REQUEST, "Invalid hash: " + hash_str);
-    }
-
-    if (g_txindex) {
-        g_txindex->BlockUntilSyncedToCurrentChain();
-    }
-
-    const NodeContext* const node = GetNodeContext(context, req);
-    if (!node) return false;
-
-    uint256 hash_block;
-    const CTransactionRef tx{
-        GetTransaction(
-            /*block_index=*/nullptr,
-            node->mempool.get(),
-            *hash,
-            node->chainman->GetParams().GetConsensus(),
-            hash_block)};
-
-    if (!tx) {
-        return RESTERR(req, HTTP_NOT_FOUND, hash_str + " not found");
-    }
+    std::vector<std::string> params;
+    const RetFormat rf = ParseDataFormat(params, strURIPart);
 
     switch (rf) {
-    case RESTResponseFormat::BINARY: {
-        DataStream tx_stream;
-        tx_stream << TX_WITH_WITNESS(tx);
+    case RF_JSON: {
+        UniValue mempoolObject = mempoolToJSON(true);
 
-        req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
+        std::string strJSON = mempoolObject.write() + "\n";
+        req->WriteHeader("Content-Type", "application/json");
+        req->WriteReply(HTTP_OK, strJSON);
+        return true;
+    }
+    default: {
+        return RESTERR(req, HTTP_NOT_FOUND, "output format not found (available: json)");
+    }
+    }
+
+    // not reached
+    return true; // continue to process further HTTP reqs on this cxn
+}
+
+static bool rest_tx(HTTPRequest* req, const std::string& strURIPart)
+{
+    if (!CheckWarmup(req))
+        return false;
+    std::vector<std::string> params;
+    const RetFormat rf = ParseDataFormat(params, strURIPart);
+
+    std::string hashStr = params[0];
+    uint256 hash;
+    if (!ParseHashStr(hashStr, hash))
+        return RESTERR(req, HTTP_BAD_REQUEST, "Invalid hash: " + hashStr);
+
+    CTransaction tx;
+    uint256 hashBlock = uint256();
+    if (!GetTransaction(hash, tx, hashBlock, true))
+        return RESTERR(req, HTTP_NOT_FOUND, hashStr + " not found");
+
+    CDataStream ssTx(SER_NETWORK, PROTOCOL_VERSION);
+    ssTx << tx;
+
+    switch (rf) {
+    case RF_BINARY: {
+        std::string binaryTx = ssTx.str();
         req->WriteHeader("Content-Type", "application/octet-stream");
-        req->WriteReply(HTTP_OK, tx_stream.str());
+        req->WriteReply(HTTP_OK, binaryTx);
         return true;
     }
 
-    case RESTResponseFormat::HEX: {
-        DataStream tx_stream;
-        tx_stream << TX_WITH_WITNESS(tx);
-
-        const std::string tx_hex{HexStr(tx_stream) + "\n"};
-
-        req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
+    case RF_HEX: {
+        std::string strHex = HexStr(ssTx.begin(), ssTx.end()) + "\n";
         req->WriteHeader("Content-Type", "text/plain");
-        req->WriteReply(HTTP_OK, tx_hex);
+        req->WriteReply(HTTP_OK, strHex);
         return true;
     }
 
-    case RESTResponseFormat::JSON: {
-        UniValue tx_json(UniValue::VOBJ);
-        TxToUniv(*tx, /*block_hash=*/hash_block, /*entry=*/tx_json);
-        req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
+    case RF_JSON: {
+        UniValue objTx(UniValue::VOBJ);
+        TxToJSON(tx, hashBlock, objTx);
+        std::string strJSON = objTx.write() + "\n";
         req->WriteHeader("Content-Type", "application/json");
-        req->WriteReply(HTTP_OK, tx_json.write() + "\n");
+        req->WriteReply(HTTP_OK, strJSON);
         return true;
     }
+
     default: {
-        return RESTERR(
-            req,
-            HTTP_NOT_FOUND,
-            "output format not found (available: " +
-                AvailableDataFormatsString() + ")");
+        return RESTERR(req, HTTP_NOT_FOUND, "output format not found (available: " + AvailableDataFormatsString() + ")");
     }
     }
+
+    // not reached
+    return true; // continue to process further HTTP reqs on this cxn
 }
 
-static bool rest_getutxos(const std::any& context, HTTPRequest* req, const std::string& uri_part)
+static bool rest_getutxos(HTTPRequest* req, const std::string& strURIPart)
 {
     if (!CheckWarmup(req))
         return false;
+    std::vector<std::string> params;
+    enum RetFormat rf = ParseDataFormat(params, strURIPart);
 
-    std::string param;
-    const RESTResponseFormat rf = ParseDataFormat(param, uri_part);
-
-    std::vector<std::string> uri_parts;
-    if (param.length() > 1) {
-        const std::string uri_parameters = param.substr(1);
-        uri_parts = util::SplitString(uri_parameters, '/');
-    }
-
-    // Throw an error for an empty request.
-    std::string request_body = req->ReadBody();
-    if (request_body.empty() && uri_parts.empty()) {
-        return RESTERR(req, HTTP_BAD_REQUEST, "Error: empty request");
-    }
-
-    bool input_parsed{false};
-    bool check_mempool{false};
-    std::vector<COutPoint> outpoints;
-
-    // Parse or deserialize input.
-    // Input format equals output format. For example, /rest/getutxos.bin
-    // requires binary input and returns binary output.
-    if (!uri_parts.empty()) {
-        // Inputs are sent through the URI:
-        // /rest/getutxos/checkmempool/txid1-n/txid2-n/...
-        if (uri_parts.front() == "checkmempool") {
-            check_mempool = true;
-        }
-
-        for (size_t i = check_mempool ? 1 : 0; i < uri_parts.size(); ++i) {
-            const auto txid_and_output{util::SplitString(uri_parts[i], '-')};
-            if (txid_and_output.size() != 2) {
-                return RESTERR(req, HTTP_BAD_REQUEST, "Parse error");
-            }
-
-            const auto txid{Txid::FromHex(txid_and_output.at(0))};
-            const auto output{ToIntegral<uint32_t>(txid_and_output.at(1))};
-            if (!txid || !output) {
-                return RESTERR(req, HTTP_BAD_REQUEST, "Parse error");
-            }
-
-            outpoints.emplace_back(*txid, *output);
-        }
-
-        if (outpoints.empty()) {
-            return RESTERR(req, HTTP_BAD_REQUEST, "Error: empty request");
-        }
-
-        input_parsed = true;
-    }
-
-    switch (rf) {
-    case RESTResponseFormat::HEX: {
-        // Convert hexadecimal input to binary, then continue with binary parsing.
-        const std::vector<unsigned char> request_bytes{ParseHex(request_body)};
-        request_body.assign(request_bytes.begin(), request_bytes.end());
-        [[fallthrough]];
-    }
-
-    case RESTResponseFormat::BINARY: {
-        try {
-            // Deserialize only when the user supplied a request body.
-            if (!request_body.empty()) {
-                if (input_parsed) {
-                    return RESTERR(
-                        req,
-                        HTTP_BAD_REQUEST,
-                        "Combination of URI scheme inputs and raw post data is not allowed");
-                }
-
-                DataStream request_stream{};
-                request_stream << request_body;
-                request_stream >> check_mempool;
-                request_stream >> outpoints;
-            }
-        } catch (const std::ios_base::failure&) {
-            return RESTERR(req, HTTP_BAD_REQUEST, "Parse error");
-        }
-        break;
-    }
-
-    case RESTResponseFormat::JSON: {
-        if (!input_parsed) {
-            return RESTERR(req, HTTP_BAD_REQUEST, "Error: empty request");
-        }
-        break;
-    }
-
-    default: {
-        return RESTERR(
-            req,
-            HTTP_NOT_FOUND,
-            "output format not found (available: " +
-                AvailableDataFormatsString() + ")");
-    }
-    }
-
-    if (outpoints.size() > MAX_GETUTXOS_OUTPOINTS) {
-        return RESTERR(
-            req,
-            HTTP_BAD_REQUEST,
-            strprintf(
-                "Error: max outpoints exceeded (max: %d, tried: %d)",
-                MAX_GETUTXOS_OUTPOINTS,
-                outpoints.size()));
-    }
-
-    // Check spentness and construct both the serialized bitmap and its
-    // human-readable representation used by the JSON response.
-    std::vector<unsigned char> bitmap((outpoints.size() + 7) / 8);
-    std::vector<CCoin> outputs;
-    std::string bitmap_string;
-    std::vector<bool> hits;
-
-    ChainstateManager* maybe_chainman = GetChainman(context, req);
-    if (!maybe_chainman) return false;
-    ChainstateManager& chainman = *maybe_chainman;
-
-    decltype(chainman.ActiveHeight()) active_height;
-    uint256 active_hash;
-
+    std::vector<std::string> uriParts;
+    if (params.size() > 0 && params[0].length() > 1)
     {
-        auto process_utxos = [&outpoints, &outputs, &hits, &active_height, &active_hash, &chainman](const CCoinsView& view, const CTxMemPool* mempool) EXCLUSIVE_LOCKS_REQUIRED(chainman.GetMutex()) {
-            for (const COutPoint& outpoint : outpoints) {
-                Coin coin;
-                const bool hit =
-                    (!mempool || !mempool->isSpent(outpoint)) &&
-                    view.GetCoin(outpoint, coin);
+        std::string strUriParams = params[0].substr(1);
+        boost::split(uriParts, strUriParams, boost::is_any_of("/"));
+    }
 
-                hits.push_back(hit);
-                if (hit) {
-                    outputs.emplace_back(std::move(coin));
-                }
-            }
+    // throw exception in case of a empty request
+    std::string strRequestMutable = req->ReadBody();
+    if (strRequestMutable.length() == 0 && uriParts.size() == 0)
+        return RESTERR(req, HTTP_INTERNAL_SERVER_ERROR, "Error: empty request");
 
-            active_height = chainman.ActiveHeight();
-            active_hash = chainman.ActiveTip()->GetBlockHash();
-        };
+    bool fInputParsed = false;
+    bool fCheckMemPool = false;
+    std::vector<COutPoint> vOutPoints;
 
-        if (check_mempool) {
-            const CTxMemPool* mempool = GetMemPool(context, req);
-            if (!mempool) return false;
+    // parse/deserialize input
+    // input-format = output-format, rest/getutxos/bin requires binary input, gives binary output, ...
 
-            // Use the chain UTXO view plus the mempool as the query backend.
-            LOCK2(cs_main, mempool->cs);
-            CCoinsViewCache& chain_view = chainman.ActiveChainstate().CoinsTip();
-            CCoinsViewMemPool mempool_view(&chain_view, *mempool);
-            process_utxos(mempool_view, mempool);
-        } else {
-            LOCK(cs_main);
-            process_utxos(chainman.ActiveChainstate().CoinsTip(), nullptr);
+    if (uriParts.size() > 0)
+    {
+        //inputs is sent over URI scheme (/rest/getutxos/checkmempool/txid1-n/txid2-n/...)
+        if (uriParts.size() > 0 && uriParts[0] == "checkmempool")
+            fCheckMemPool = true;
+
+        for (size_t i = (fCheckMemPool) ? 1 : 0; i < uriParts.size(); i++)
+        {
+            uint256 txid;
+            int32_t nOutput;
+            std::string strTxid = uriParts[i].substr(0, uriParts[i].find("-"));
+            std::string strOutput = uriParts[i].substr(uriParts[i].find("-") + 1);
+
+            if (!ParseInt32(strOutput, &nOutput) || !IsHex(strTxid))
+                return RESTERR(req, HTTP_INTERNAL_SERVER_ERROR, "Parse error");
+
+            txid.SetHex(strTxid);
+            vOutPoints.push_back(COutPoint(txid, (uint32_t)nOutput));
         }
 
-        for (size_t i = 0; i < hits.size(); ++i) {
-            const bool hit = hits[i];
-            bitmap_string.append(hit ? "1" : "0");
-            bitmap[i / 8] |= static_cast<uint8_t>(hit) << (i % 8);
-        }
+        if (vOutPoints.size() > 0)
+            fInputParsed = true;
+        else
+            return RESTERR(req, HTTP_INTERNAL_SERVER_ERROR, "Error: empty request");
     }
 
     switch (rf) {
-    case RESTResponseFormat::BINARY: {
-        // Use the exact serialized output defined for the getutxos REST API.
-        DataStream response{};
-        response << active_height << active_hash << bitmap << outputs;
+    case RF_HEX: {
+        // convert hex to bin, continue then with bin part
+        std::vector<unsigned char> strRequestV = ParseHex(strRequestMutable);
+        strRequestMutable.assign(strRequestV.begin(), strRequestV.end());
+    }
 
-        req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
+    case RF_BINARY: {
+        try {
+            //deserialize only if user sent a request
+            if (strRequestMutable.size() > 0)
+            {
+                if (fInputParsed) //don't allow sending input over URI and HTTP RAW DATA
+                    return RESTERR(req, HTTP_INTERNAL_SERVER_ERROR, "Combination of URI scheme inputs and raw post data is not allowed");
+
+                CDataStream oss(SER_NETWORK, PROTOCOL_VERSION);
+                oss << strRequestMutable;
+                oss >> fCheckMemPool;
+                oss >> vOutPoints;
+            }
+        } catch (const std::ios_base::failure& e) {
+            // abort in case of unreadable binary data
+            return RESTERR(req, HTTP_INTERNAL_SERVER_ERROR, "Parse error");
+        }
+        break;
+    }
+
+    case RF_JSON: {
+        if (!fInputParsed)
+            return RESTERR(req, HTTP_INTERNAL_SERVER_ERROR, "Error: empty request");
+        break;
+    }
+    default: {
+        return RESTERR(req, HTTP_NOT_FOUND, "output format not found (available: " + AvailableDataFormatsString() + ")");
+    }
+    }
+
+    // limit max outpoints
+    if (vOutPoints.size() > MAX_GETUTXOS_OUTPOINTS)
+        return RESTERR(req, HTTP_INTERNAL_SERVER_ERROR, strprintf("Error: max outpoints exceeded (max: %d, tried: %d)", MAX_GETUTXOS_OUTPOINTS, vOutPoints.size()));
+
+    // check spentness and form a bitmap (as well as a JSON capable human-readble string representation)
+    std::vector<unsigned char> bitmap;
+    std::vector<CCoin> outs;
+    std::string bitmapStringRepresentation;
+    boost::dynamic_bitset<unsigned char> hits(vOutPoints.size());
+    {
+        LOCK2(cs_main, mempool.cs);
+
+        CCoinsView viewDummy;
+        CCoinsViewCache view(&viewDummy);
+
+        CCoinsViewCache& viewChain = *pcoinsTip;
+        CCoinsViewMemPool viewMempool(&viewChain, mempool);
+
+        if (fCheckMemPool)
+            view.SetBackend(viewMempool); // switch cache backend to db+mempool in case user likes to query mempool
+        else
+            view.SetBackend(viewChain);
+
+        for (size_t i = 0; i < vOutPoints.size(); i++) {
+            bool hit = false;
+            Coin coin;
+
+            if (view.GetCoin(vOutPoints[i], coin) &&
+                (!fCheckMemPool || !mempool.isSpent(vOutPoints[i]))) {
+                hit = true;
+                outs.emplace_back(std::move(coin));
+            }
+
+            hits[i] = hit;
+            bitmapStringRepresentation.append(hit ? "1" : "0"); // form a binary string representation (human-readable for json output)
+        }
+    }
+    boost::to_block_range(hits, std::back_inserter(bitmap));
+
+    switch (rf) {
+    case RF_BINARY: {
+        // serialize data
+        // use exact same output as mentioned in BIP64
+        CDataStream ssGetUTXOResponse(SER_NETWORK, PROTOCOL_VERSION);
+        ssGetUTXOResponse << chainActive.Height() << chainActive.Tip()->GetBlockHash() << bitmap << outs;
+        std::string ssGetUTXOResponseString = ssGetUTXOResponse.str();
+
         req->WriteHeader("Content-Type", "application/octet-stream");
-        req->WriteReply(HTTP_OK, response.str());
+        req->WriteReply(HTTP_OK, ssGetUTXOResponseString);
         return true;
     }
 
-    case RESTResponseFormat::HEX: {
-        DataStream response{};
-        response << active_height << active_hash << bitmap << outputs;
+    case RF_HEX: {
+        CDataStream ssGetUTXOResponse(SER_NETWORK, PROTOCOL_VERSION);
+        ssGetUTXOResponse << chainActive.Height() << chainActive.Tip()->GetBlockHash() << bitmap << outs;
+        std::string strHex = HexStr(ssGetUTXOResponse.begin(), ssGetUTXOResponse.end()) + "\n";
 
-        const std::string response_hex{
-            HexStr(std::span<const std::byte>{response.data(), response.size()}) + "\n"};
-
-        req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
         req->WriteHeader("Content-Type", "text/plain");
-        req->WriteReply(HTTP_OK, response_hex);
+        req->WriteReply(HTTP_OK, strHex);
         return true;
     }
 
-    case RESTResponseFormat::JSON: {
-        UniValue result(UniValue::VOBJ);
-        result.pushKV("chainHeight", active_height);
-        result.pushKV("chaintipHash", active_hash.GetHex());
-        result.pushKV("bitmap", bitmap_string);
+    case RF_JSON: {
+        UniValue objGetUTXOResponse(UniValue::VOBJ);
+
+        // pack in some essentials
+        // use more or less the same output as mentioned in BIP64
+        objGetUTXOResponse.push_back(Pair("chainHeight", chainActive.Height()));
+        objGetUTXOResponse.push_back(Pair("chaintipHash", chainActive.Tip()->GetBlockHash().GetHex()));
+        objGetUTXOResponse.push_back(Pair("bitmap", bitmapStringRepresentation));
 
         UniValue utxos(UniValue::VARR);
-        for (const CCoin& coin : outputs) {
+        for (const CCoin& coin : outs) {
             UniValue utxo(UniValue::VOBJ);
-            utxo.pushKV("height", static_cast<int32_t>(coin.nHeight));
-            utxo.pushKV("value", ValueFromAmount(coin.out.nValue));
+            utxo.push_back(Pair("height", (int32_t)coin.nHeight));
+            utxo.push_back(Pair("value", ValueFromAmount(coin.out.nValue)));
 
-            UniValue script_pub_key(UniValue::VOBJ);
-            ScriptToUniv(
-                coin.out.scriptPubKey,
-                /*out=*/script_pub_key,
-                /*include_hex=*/true,
-                /*include_address=*/true);
-
-            utxo.pushKV("scriptPubKey", std::move(script_pub_key));
-            utxos.push_back(std::move(utxo));
+            // include the script in a json output
+            UniValue o(UniValue::VOBJ);
+            ScriptPubKeyToJSON(coin.out.scriptPubKey, o, true);
+            utxo.push_back(Pair("scriptPubKey", o));
+            utxos.push_back(utxo);
         }
+        objGetUTXOResponse.push_back(Pair("utxos", utxos));
 
-        result.pushKV("utxos", std::move(utxos));
-
-        req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
+        // return json string
+        std::string strJSON = objGetUTXOResponse.write() + "\n";
         req->WriteHeader("Content-Type", "application/json");
-        req->WriteReply(HTTP_OK, result.write() + "\n");
+        req->WriteReply(HTTP_OK, strJSON);
         return true;
     }
-
     default: {
-        return RESTERR(
-            req,
-            HTTP_NOT_FOUND,
-            "output format not found (available: " +
-                AvailableDataFormatsString() + ")");
+        return RESTERR(req, HTTP_NOT_FOUND, "output format not found (available: " + AvailableDataFormatsString() + ")");
     }
     }
-}
 
-static bool rest_blockhash_by_height(
-    const std::any& context,
-    HTTPRequest* req,
-    const std::string& uri_part)
-{
-    if (!CheckWarmup(req)) {
-        return false;
-    }
-    std::string height_string;
-    const RESTResponseFormat rf =
-        ParseDataFormat(height_string, uri_part);
-
-    const auto block_height{ToIntegral<int32_t>(height_string)};
-    if (!block_height || *block_height < 0) {
-        return RESTERR(
-            req,
-            HTTP_BAD_REQUEST,
-            "Invalid height: " +
-                SanitizeString(height_string, SAFE_CHARS_URI));
-    }
-
-    const CBlockIndex* block_index{nullptr};
-
-    {
-        ChainstateManager* maybe_chainman =
-            GetChainman(context, req);
-        if (!maybe_chainman) return false;
-
-        ChainstateManager& chainman = *maybe_chainman;
-
-        LOCK(cs_main);
-        const CChain& active_chain = chainman.ActiveChain();
-
-        if (*block_height > active_chain.Height()) {
-            return RESTERR(
-                req,
-                HTTP_NOT_FOUND,
-                "Block height out of range");
-        }
-
-        block_index = active_chain[*block_height];
-    }
-
-    switch (rf) {
-    case RESTResponseFormat::BINARY: {
-        DataStream blockhash_stream;
-        blockhash_stream << block_index->GetBlockHash();
-
-        req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
-        req->WriteHeader("Content-Type", "application/octet-stream");
-        req->WriteReply(HTTP_OK, blockhash_stream.str());
-        return true;
-    }
-
-    case RESTResponseFormat::HEX: {
-        req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
-        req->WriteHeader("Content-Type", "text/plain");
-        req->WriteReply(
-            HTTP_OK,
-            block_index->GetBlockHash().GetHex() + "\n");
-        return true;
-    }
-
-    case RESTResponseFormat::JSON: {
-        UniValue result(UniValue::VOBJ);
-        result.pushKV(
-            "blockhash",
-            block_index->GetBlockHash().GetHex());
-
-        req->WriteHeader("Cache-Control", REST_CACHE_NO_STORE);
-        req->WriteHeader("Content-Type", "application/json");
-        req->WriteReply(HTTP_OK, result.write() + "\n");
-        return true;
-    }
-
-    default: {
-        return RESTERR(
-            req,
-            HTTP_NOT_FOUND,
-            "output format not found (available: " +
-                AvailableDataFormatsString() + ")");
-    }
-    }
+    // not reached
+    return true; // continue to process further HTTP reqs on this cxn
 }
 
 static const struct {
     const char* prefix;
-    bool (*handler)(const std::any& context, HTTPRequest* req, const std::string& strReq);
+    bool (*handler)(HTTPRequest* req, const std::string& strReq);
 } uri_prefixes[] = {
-    {"/rest/tx/", rest_tx},
-    {"/rest/block/notxdetails/", rest_block_notxdetails},
-    {"/rest/block/", rest_block_extended},
-    {"/rest/blockpart/", rest_block_part},
-    {"/rest/blockfilter/", rest_block_filter},
-    {"/rest/blockfilterheaders/", rest_filter_header},
-    {"/rest/chaininfo", rest_chaininfo},
-    {"/rest/mempool/", rest_mempool},
-    {"/rest/headers/", rest_headers},
-    {"/rest/getutxos", rest_getutxos},
-    {"/rest/deploymentinfo/", rest_deploymentinfo},
-    {"/rest/deploymentinfo", rest_deploymentinfo},
-    {"/rest/blockhashbyheight/", rest_blockhash_by_height},
-    {"/rest/spenttxouts/", rest_spent_txouts},
+      {"/rest/tx/", rest_tx},
+      {"/rest/block/notxdetails/", rest_block_notxdetails},
+      {"/rest/block/", rest_block_extended},
+      {"/rest/chaininfo", rest_chaininfo},
+      {"/rest/mempool/info", rest_mempool_info},
+      {"/rest/mempool/contents", rest_mempool_contents},
+      {"/rest/headers/", rest_headers},
+      {"/rest/getutxos", rest_getutxos},
 };
 
-void StartREST(const CoreContext& context)
+bool StartREST()
 {
-    for (const auto& up : uri_prefixes) {
-        auto handler = [context, up](HTTPRequest* req, const std::string& prefix) { return up.handler(context, req, prefix); };
-        RegisterHTTPHandler(up.prefix, false, handler);
-    }
+    for (unsigned int i = 0; i < ARRAYLEN(uri_prefixes); i++)
+        RegisterHTTPHandler(uri_prefixes[i].prefix, false, uri_prefixes[i].handler);
+    return true;
 }
 
 void InterruptREST()
@@ -1325,7 +622,6 @@ void InterruptREST()
 
 void StopREST()
 {
-    for (const auto& up : uri_prefixes) {
-        UnregisterHTTPHandler(up.prefix, false);
-    }
+    for (unsigned int i = 0; i < ARRAYLEN(uri_prefixes); i++)
+        UnregisterHTTPHandler(uri_prefixes[i].prefix, false);
 }

@@ -4,15 +4,15 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SCHILLINGCOIN_QT_RECENTREQUESTSTABLEMODEL_H
-#define SCHILLINGCOIN_QT_RECENTREQUESTSTABLEMODEL_H
+#ifndef BITCOIN_QT_RECENTREQUESTSTABLEMODEL_H
+#define BITCOIN_QT_RECENTREQUESTSTABLEMODEL_H
 
 #include "walletmodel.h"
 
 #include <QAbstractTableModel>
 #include <QDateTime>
 #include <QStringList>
-#include <vector>
+#include <vector>   // added for std::vector
 
 class CWallet;
 
@@ -27,23 +27,21 @@ public:
     QDateTime date;
     SendCoinsRecipient recipient;
 
-    SERIALIZE_METHODS(RecentRequestEntry, obj)
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
     {
-        unsigned int nDate;
+        unsigned int nDate = date.toTime_t();
 
-        SER_WRITE(obj,
-            nDate = obj.date.toTime_t();
-        );
+        READWRITE(this->nVersion);
+        nVersion = this->nVersion;
+        READWRITE(id);
+        READWRITE(nDate);
+        READWRITE(recipient);
 
-        READWRITE(
-            obj.nVersion,
-            obj.id,
-            nDate,
-            obj.recipient);
-
-        SER_READ(obj,
-            obj.date = QDateTime::fromTime_t(nDate);
-        );
+        if (ser_action.ForRead())
+            date = QDateTime::fromTime_t(nDate);
     }
 };
 
@@ -114,4 +112,4 @@ private:
     QString getAmountTitle();
 };
 
-#endif // SCHILLINGCOIN_QT_RECENTREQUESTSTABLEMODEL_H
+#endif // BITCOIN_QT_RECENTREQUESTSTABLEMODEL_H

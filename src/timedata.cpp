@@ -7,14 +7,12 @@
 #include "timedata.h"
 
 #include "chainparams.h"
+#include "guiinterface.h"
 #include "netbase.h"
 #include "sync.h"
-
-#include <node/interface_ui.h>
-#include <util/system.h>
-#include <util/time.h>
-#include <util/translation.h>
-#include <warnings.h>
+#include "util.h"
+#include "util/system.h"
+#include "utilstrencodings.h"
 
 static RecursiveMutex cs_nTimeOffset;
 static int64_t nTimeOffset = 0;
@@ -37,23 +35,22 @@ int64_t GetAdjustedTime()
     return GetTime() + GetTimeOffset();
 }
 
-#define SCHILLINGCOIN_TIMEDATA_MAX_SAMPLES 200
+#define BITCOIN_TIMEDATA_MAX_SAMPLES 200
 
 void AddTimeData(const CNetAddr& ip, int64_t nOffsetSample, int nOffsetLimit)
 {
     LOCK(cs_nTimeOffset);
     // Ignore duplicates (Except on regtest where all nodes have the same ip)
     static std::set<CNetAddr> setKnown;
-    if (setKnown.size() == SCHILLINGCOIN_TIMEDATA_MAX_SAMPLES)
+    if (setKnown.size() == BITCOIN_TIMEDATA_MAX_SAMPLES)
         return;
     if (!Params().IsRegTestNet() && !setKnown.insert(ip).second)
         return;
 
     // Add data
-    static CMedianFilter<int64_t> vTimeOffsets(SCHILLINGCOIN_TIMEDATA_MAX_SAMPLES, 0);
+    static CMedianFilter<int64_t> vTimeOffsets(BITCOIN_TIMEDATA_MAX_SAMPLES, 0);
     vTimeOffsets.input(nOffsetSample);
-    LogDebug(BCLog::NET, "Added time data, samples %d, offset %+d (%+d minutes)\n",
-             vTimeOffsets.size(), nOffsetSample, nOffsetSample / 60);
+    LogPrintf("Added time data, samples %d, offset %+d (%+d minutes)\n", vTimeOffsets.size(), nOffsetSample, nOffsetSample / 60);
 
     // There is a known issue here (see issue #4521):
     //
@@ -78,21 +75,20 @@ void AddTimeData(const CNetAddr& ip, int64_t nOffsetSample, int nOffsetLimit)
         // Only let other nodes change our time by so much
         if (abs64(nMedian) < nOffsetLimit) {
             nTimeOffset = nMedian;
-            SetMiscWarning({});
+            strMiscWarning = "";
         } else {
             nTimeOffset = (nMedian > 0 ? 1 : -1) * nOffsetLimit;
-            const bilingual_str strMessage = _("Warning: Please check that your computer's date and time are correct! If your clock is wrong Schilling Coin will not work properly.");
-            SetMiscWarning(strMessage);
-            LogWarning("*** %s\n", strMessage.original);
+            std::string strMessage = _("Warning: Please check that your computer's date and time are correct! If your clock is wrong Schilling Coin will not work properly.");
+            strMiscWarning = strMessage;
+            LogPrintf("*** %s\n", strMessage);
             uiInterface.ThreadSafeMessageBox(strMessage, "", CClientUIInterface::MSG_ERROR);
         }
-
-        std::string log_message{"time data samples: "};
-        for (const int64_t n : vSorted) {
-            log_message += strprintf("%+d  ", n);
+        if (fDebug) {
+            for (int64_t n : vSorted)
+                LogPrintf("%+d  ", n);
+            LogPrintf("|  ");
         }
-        log_message += strprintf("|  median offset = %+d  (%+d minutes)", nTimeOffset, nTimeOffset / 60);
-        LogDebug(BCLog::NET, "%s\n", log_message);
+        LogPrintf("nTimeOffset = %+d\n", nTimeOffset);
     }
 }
 

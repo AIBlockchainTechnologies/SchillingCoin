@@ -1,10 +1,9 @@
 // Copyright (c) 2019 The Bitcoin Core developers
-// Copyright (c) 2026 The SchillingCoin developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SCHILLINGCOIN_SCRIPT_KEYORIGIN_H
-#define SCHILLINGCOIN_SCRIPT_KEYORIGIN_H
+#ifndef SchillingCoin_SCRIPT_KEYORIGIN_H
+#define SchillingCoin_SCRIPT_KEYORIGIN_H
 
 #include <serialize.h>
 #include <vector>
@@ -19,11 +18,12 @@ struct KeyOriginInfo
         return std::equal(std::begin(a.fingerprint), std::end(a.fingerprint), std::begin(b.fingerprint)) && a.path == b.path;
     }
 
-    SERIALIZE_METHODS(KeyOriginInfo, obj)
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
     {
-        READWRITE(
-            FLATDATA(obj.fingerprint),
-            obj.path);
+        READWRITE(FLATDATA(fingerprint));
+        READWRITE(path);
     }
 
     void clear()
@@ -52,4 +52,4 @@ struct KeyOriginInfo
     }
 };
 
-#endif // SCHILLINGCOIN_SCRIPT_KEYORIGIN_H
+#endif // SchillingCoin_SCRIPT_KEYORIGIN_H

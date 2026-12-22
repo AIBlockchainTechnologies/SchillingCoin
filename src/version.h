@@ -1,84 +1,44 @@
 // Copyright (c) 2012-2014 The Bitcoin developers
 // Copyright (c) 2014-2015 The Dash developers
 // Copyright (c) 2015-2019 The PIVX developers
-// Copyright (c) 2018-2020, 2026 The SchillingCoin developers
+// Copyright (c) 2018-2020 The SchillingCoin developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SCHILLINGCOIN_VERSION_H
-#define SCHILLINGCOIN_VERSION_H
+#ifndef BITCOIN_VERSION_H
+#define BITCOIN_VERSION_H
 
 /**
- * Network protocol versioning.
- *
- * The initial modernized SCH binary continues advertising the historical
- * protocol version so that it remains compatible with legacy SCH peers.
- * Modern capabilities remain unavailable until SCH deliberately advances
- * PROTOCOL_VERSION for the deterministic-masternode activation release.
+ * network protocol versioning
  */
+
 static const int PROTOCOL_VERSION = 70005;
 
-//! Initial protocol version before version/verack negotiation.
+//! initial proto version, to be increased after version/verack negotiation
 static const int INIT_PROTO_VERSION = 209;
 
-//! In this version, getheaders was introduced.
+//! In this version, 'getheaders' was introduced.
 static const int GETHEADERS_VERSION = 70000;
 
-//! Continue accepting historical SCH peers during the pre-DIP2 transition.
-static const int MIN_PEER_PROTO_VERSION = 70003;
+//! disconnect from peers older than this proto version
+static const int MIN_PEER_PROTO_VERSION_BEFORE_ENFORCEMENT = 70003;
+static const int MIN_PEER_PROTO_VERSION_AFTER_ENFORCEMENT = 70005;
 
-//! Minimum protocol version accepted for deterministic masternode DKG participation.
-static const int MIN_MASTERNODE_PROTO_VERSION = PROTOCOL_VERSION;
-
-//! Historical SCH masternode-announcement compatibility.
+//! masternodes older than this proto version use old strMessage format for mnannounce
 static const int MIN_PEER_MNANNOUNCE = 70003;
 
-//! ADDRv2 was introduced in this protocol version.
-static const int ADDRV2_PROTO_VERSION = 70223;
-
-//! The basic BLS scheme was introduced in this protocol version.
-static const int BLS_SCHEME_PROTO_VERSION = 70225;
-
-//! Deterministic masternode types were introduced in this protocol version.
-static const int DMN_TYPE_PROTO_VERSION = 70227;
-
-//! Versioned simplified masternode-list entries were introduced in this protocol version.
-static const int SMNLE_VERSIONED_PROTO_VERSION = 70228;
-
-//! Simplified masternode-list diff serialization moved its version field first.
-static const int MNLISTDIFF_VERSION_ORDER = 70229;
-
-//! ChainLock information was added to simplified masternode-list diffs.
-static const int MNLISTDIFF_CHAINLOCKS_PROTO_VERSION = 70230;
-
-//! Legacy InstantSend lock messages and inventory were retired in this protocol version.
-static const int NO_LEGACY_ISLOCK_PROTO_VERSION = 70231;
-
-//! The compressed HEADERS2 limit was increased and transaction reconciliation enabled.
-static const int INCREASE_MAX_HEADERS2_VERSION = 70235;
-
-//! BIP324 transport with Dash-family short IDs was introduced in this protocol version.
-static const int BIP324_DASH_BASELINE_VERSION = 70235;
-
-//! Efficient quorum-rotation-information construction was introduced in this protocol version.
-static const int EFFICIENT_QRINFO_VERSION = 70236;
-
-//! InstantSend cycle hashes switched to the quorum base block in this protocol version.
-static const int ISDLOCK_CYCLEHASH_UPDATE_VERSION = 70237;
-
-//! Re-propagation of stale quorum final commitments was restricted in this protocol version.
-static const int QFCOMMIT_STALE_REPROP_BAN_VERSION = 70239;
-
-//! nTime was added to CAddress in this protocol version.
+//! nTime field added to CAddress, starting with this version;
+//! if possible, avoid requesting addresses nodes older than this
 static const int CADDR_TIME_VERSION = 31402;
 
-//! BIP31 pong messages are enabled after this protocol version.
+//! BIP 0031, pong message, is enabled for all versions AFTER this one
 static const int BIP0031_VERSION = 60000;
 
-//! The mempool command and enhanced getdata behavior begin with this version.
+//! "mempool" command, enhanced "getdata" behavior starts with this version
 static const int MEMPOOL_GD_VERSION = 60002;
 
-//! Filter commands require NODE_BLOOM at and after this protocol version.
+//! "filter*" commands are disabled without NODE_BLOOM after and including this version
 static const int NO_BLOOM_VERSION = 70000;
 
-#endif // SCHILLINGCOIN_VERSION_H
+
+#endif // BITCOIN_VERSION_H

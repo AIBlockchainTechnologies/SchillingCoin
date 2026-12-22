@@ -6,13 +6,13 @@
 #include "wallet/test/pos_test_fixture.h"
 
 #include "arith_uint256.h"
+#include "blockassembler.h"
 #include "chainparams.h"
 #include "consensus/merkle.h"
-#include "node/miner.h"
+#include "main.h"
 #include "pow.h"
 #include "script/standard.h"
 #include "util.h"
-#include "validation.h"
 #include "validationinterface.h"
 #include "wallet/wallet.h"
 
@@ -38,7 +38,7 @@ CBlock TestPoSChainSetup::CreateAndProcessBlock()
     unsigned int extraNonce = 0;
     IncrementExtraNonce(&block, pindexPrev, extraNonce);
 
-    while (!CheckProofOfWork(block.GetHash(), block.nBits, Params().GetConsensus())) {
+    while (!CheckProofOfWork(block.GetHash(), block.nBits)) {
         ++block.nNonce;
         if (block.nNonce == 0) {
             ++block.nTime;

@@ -5,12 +5,12 @@
 
 #include "hash.h"
 #include "key_io.h"
+#include "main.h"
 #include "messagesigner.h"
+#include "masternodeman.h"
 #include "tinyformat.h"
-#include "util/message.h"
-#include "util/strencodings.h"
 #include "util/system.h"
-#include "validation.h"
+#include "utilstrencodings.h"
 
 bool CMessageSigner::GetKeysFromSecret(const std::string& strSecret, CKey& keyRet, CPubKey& pubkeyRet)
 {
@@ -28,7 +28,7 @@ bool CMessageSigner::GetKeysFromSecret(const std::string& strSecret, CKey& keyRe
 uint256 CMessageSigner::GetMessageHash(const std::string& strMessage)
 {
     CHashWriter ss(SER_GETHASH, 0);
-    ss << MESSAGE_MAGIC;
+    ss << strMessageMagic;
     ss << strMessage;
     return ss.GetHash();
 }

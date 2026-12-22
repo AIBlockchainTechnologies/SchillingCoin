@@ -7,12 +7,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "chainparams.h"
-#include "common/args.h"
 #include "consensus/merkle.h"
-#include <deploymentinfo.h>
 #include "random.h"
 #include "util.h"
-#include "util/log.h"
 #include "utilstrencodings.h"
 #include "util/system.h"
 
@@ -22,6 +19,14 @@
 #include <limits>
 
 #include "chainparamsseeds.h"
+
+std::string CDNSSeedData::getHost(uint64_t requiredServiceBits) const {
+    // Use default host for non-filter-capable seeds or if we use the default service bits (NODE_NETWORK)
+    if (!supportsServiceBitsFiltering || requiredServiceBits == NODE_NETWORK)
+        return host;
+
+    return strprintf("x%x.%s", requiredServiceBits, host);
+}
 
 static CBlock CreateGenesisBlock(const char* pszTimestamp, const CScript& genesisOutputScript, uint32_t nTime, uint32_t nNonce, uint32_t nBits, int32_t nVersion, const CAmount& genesisReward)
 {
@@ -34,7 +39,7 @@ static CBlock CreateGenesisBlock(const char* pszTimestamp, const CScript& genesi
     txNew.vout[0].scriptPubKey = genesisOutputScript;
 
     CBlock genesis;
-    genesis.vtx.push_back(MakeTransactionRef(std::move(txNew)));
+    genesis.vtx.push_back(txNew);
     genesis.hashPrevBlock.SetNull();
     genesis.nVersion = nVersion;
     genesis.nTime    = nTime;
@@ -61,61 +66,33 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
     return CreateGenesisBlock(pszTimestamp, genesisOutputScript, nTime, nNonce, nBits, nVersion, genesisReward);
 }
 
-bool CChainParams::IsValidMNActivation(int nBit, int64_t timePast) const
-{
-    assert(nBit < VERSIONBITS_NUM_BITS);
-    for (int index = 0; index < Consensus::MAX_VERSION_BITS_DEPLOYMENTS; ++index) {
-        if (consensus.vDeployments[index].bit == nBit) {
-            auto& deployment = consensus.vDeployments[index];
-            if (timePast > deployment.nTimeout || timePast < deployment.nStartTime) {
-                LogPrintf("%s: activation by bit=%d deployment='%s' is out of time range start=%lld timeout=%lld\n", __func__, nBit, VersionBitsDeploymentInfo[Consensus::DeploymentPos(index)].name, deployment.nStartTime, deployment.nTimeout);
-                continue;
-            }
-            if (!deployment.useEHF) {
-                LogPrintf("%s: trying to set MnEHF for non-masternode activation fork bit=%d\n", __func__, nBit);
-                return false;
-            }
-            LogPrintf("%s: set MnEHF for bit=%d is valid\n", __func__, nBit);
-            return true;
-        }
-    }
-    LogPrintf("%s: WARNING: unknown MnEHF fork bit=%d\n", __func__, nBit);
-    return true;
-}
-
-void CChainParams::AddLLMQ(Consensus::LLMQType llmqType)
-{
-    assert(!GetLLMQ(llmqType).has_value());
-    for (const auto& llmq_param : Consensus::available_llmqs) {
-        if (llmq_param.type == llmqType) {
-            consensus.llmqs.push_back(llmq_param);
-            return;
-        }
-    }
-    LogError("CChainParams::%s: unknown LLMQ type %d\n", __func__, static_cast<uint8_t>(llmqType));
-    assert(false);
-}
-
-std::optional<Consensus::LLMQParams> CChainParams::GetLLMQ(Consensus::LLMQType llmqType) const
-{
-    for (const auto& llmq_param : consensus.llmqs) {
-        if (llmq_param.type == llmqType) {
-            return std::make_optional(llmq_param);
-        }
-    }
-    return std::nullopt;
-}
-
 /**
  * Main Schilling Coin (SCH) Network
  */
+
+//! Convert the pnSeeds6 array into usable address objects.
+static void convertSeed6(std::vector<CAddress>& vSeedsOut, const SeedSpec6* data, unsigned int count)
+{
+    // It'll only connect to one or two seed nodes because once it connects,
+    // it'll get a pile of addresses with newer timestamps.
+    // Seed nodes are given a random 'last seen time' of between one and two
+    // weeks ago.
+    const int64_t nOneWeek = 7 * 24 * 60 * 60;
+    for (unsigned int i = 0; i < count; i++) {
+        struct in6_addr ip;
+        memcpy(&ip, data[i].addr, sizeof(ip));
+        CAddress addr(CService(ip, data[i].port));
+        addr.nTime = GetTime() - GetRand(nOneWeek) - nOneWeek;
+        vSeedsOut.push_back(addr);
+    }
+}
 
 //   What makes a good checkpoint block?
 // + Is surrounded by blocks with reasonable timestamps
 //   (no blocks before with a timestamp after, none after with
 //   timestamp before).
 // + Contains no strange transactions, at all.
-static MapCheckpoints mapCheckpoints =
+static Checkpoints::MapCheckpoints mapCheckpoints =
     boost::assign::map_list_of
 	(0, uint256("0x00000f18d3e3a5bf9abee0cb36483706e8392a3f1b0f23d6df5a8fdc30303e74"))
 	(2140, uint256("0xa52d5be17db090d372ca8e179bd241d025e326839e73da7292dcdf19e8eeb3dd"))
@@ -202,20 +179,39 @@ static MapCheckpoints mapCheckpoints =
 	(3677807, uint256("0x88f70f08bc8239cc3606ae7e7b79557793622a7d30c072254dc59cb3d372710d"))
 	(3721007, uint256("0xcb4789ae77c3d362df198436f3100829afb7dce475d58fc8cfa8c4cf1c588a6d"))
 	;
+static const Checkpoints::CCheckpointData data = {
+    &mapCheckpoints,
+	1784637585, // * UNIX timestamp of last checkpoint block
+	7538573,    // * total number of transactions between genesis and last checkpoint
+                //   (the tx=... number in the SetBestChain debug.log lines)
+    1440        // * estimated number of transactions per day after checkpoint
+};
 
-static MapCheckpoints mapCheckpointsTestnet =
+static Checkpoints::MapCheckpoints mapCheckpointsTestnet =
     boost::assign::map_list_of
     (0, uint256S("0x001"))
     ; //!< First v7 block
-static MapCheckpoints mapCheckpointsRegtest =
+static const Checkpoints::CCheckpointData dataTestnet = {
+    &mapCheckpointsTestnet,
+    1575145155,
+    2971390,
+    250};
+
+static Checkpoints::MapCheckpoints mapCheckpointsRegtest =
     boost::assign::map_list_of(0, uint256S("0x001"));
+static const Checkpoints::CCheckpointData dataRegtest = {
+    &mapCheckpointsRegtest,
+    1454124731,
+    0,
+    100};
 
 class CMainParams : public CChainParams
 {
 public:
     CMainParams()
     {
-        m_chain_type = ChainType::MAIN;
+        networkID = CBaseChainParams::MAIN;
+        strNetworkID = "main";
 
 		genesis = CreateGenesisBlock(1540198678, 1057070, 0x1e0ffff0, 1, 0 * COIN);
 		consensus.hashGenesisBlock = genesis.GetHash();
@@ -223,23 +219,24 @@ public:
 		assert(genesis.hashMerkleRoot == uint256S("0xfc3a25fe5baa1bbeb8594a751a6c78e36553262793f0017897582766fb93c2e3"));
 
         consensus.fPowAllowMinDifficultyBlocks = false;
-        consensus.fPowNoRetargeting = false;
-        consensus.powLimit   = uint256S("0x00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");   // SchillingCoin starting difficulty is 1 / 2^12
-        consensus.posLimitV1 = uint256S("0x000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
-        consensus.posLimitV2 = uint256S("0x00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+        consensus.powLimit   = ~UINT256_ZERO >> 20;   // SchillingCoin starting difficulty is 1 / 2^12
+        consensus.posLimitV1 = ~UINT256_ZERO >> 24;
+        consensus.posLimitV2 = ~UINT256_ZERO >> 20;
+        consensus.nBudgetCycleBlocks = 43200;       // approx. 1 every 30 days
+        consensus.nBudgetFeeConfirmations = 6;      // Number of confirmations for the finalization fee
         consensus.nCoinbaseMaturity = 49;
         consensus.nFutureTimeDriftPoW = 7200;
         consensus.nFutureTimeDriftPoS = 180;
         consensus.nMasternodeCountDrift = 20;       // num of MN we allow the see-saw payments to be off by
         consensus.nMaxMoneyOut = 200000000 * COIN;
         consensus.nPoolMaxTransactions = 3;
+        consensus.nProposalEstablishmentTime = 60 * 60 * 24;    // must be at least a day old to make it into a budget
         consensus.nStakeMinAge = 60 * 60;
         consensus.nStakeMinDepth = 60;
         consensus.nTargetTimespan = 1 * 60;
         consensus.nTargetTimespanV2 = 30 * 60;
         consensus.nTargetSpacing = 1 * 60;
         consensus.nTimeSlotLength = 15;
-        consensus.strObfuscationPoolDummyAddress = "Scax8jHDQ1s2kHVjysEoTQncVdUrNBuXtp";
 
         // Height-Based Activations
         consensus.height_last_PoW = 100;
@@ -254,12 +251,6 @@ public:
         consensus.height_start_ZC_PublicSpends = consensus.height_RHF;
         consensus.height_start_ZC_SerialRangeCheck = consensus.height_RHF;
         consensus.height_start_ZC_SerialsV2 = consensus.height_RHF;
-
-        // DIP0002 Transaction Framework
-        consensus.DIP0002Height = 3950000;
-
-        // PoS transaction-fee distribution
-        consensus.FeeRewardDistributionHeight = 3950000;
 
         // Zerocoin Related Params
         consensus.ZC_Modulus = "25416044959300777136321520272618123884878267469872720876714900694524520811086165804477622260391542"
@@ -285,8 +276,6 @@ public:
 		pchMessageStart[2] = 0x49;
 		pchMessageStart[3] = 0x56;
         nDefaultPort = 9070;
-        fRequireRoutableExternalIP = true;
-        nFulfilledRequestExpireTime = 60*60; // fulfilled requests expire in 1 hour
 
         base58Prefixes[PUBKEY_ADDRESS] = std::vector<unsigned char>(1, 63);
         base58Prefixes[SCRIPT_ADDRESS] = std::vector<unsigned char>(1, 2);
@@ -296,19 +285,17 @@ public:
         base58Prefixes[EXT_SECRET_KEY] = boost::assign::list_of(0x02)(0x21)(0x31)(0x2B).convert_to_container<std::vector<unsigned char> >();
         // BIP44 coin type is from https://github.com/satoshilabs/slips/blob/master/slip-0044.md
         nExtCoinType = 188;
-        vFixedSeeds = std::vector<uint8_t>(std::begin(chainparams_seed_main), std::end(chainparams_seed_main));
 
-        checkpointData = {
-            mapCheckpoints,
-        };
-
-        chainTxData = ChainTxData{
-            1784637585,
-            7538573,
-            1440 / 86400.0,
-        };
+        convertSeed6(vFixedSeeds, pnSeed6_main, ARRAYLEN(pnSeed6_main));
     }
+
+    const Checkpoints::CCheckpointData& Checkpoints() const
+    {
+        return data;
+    }
+
 };
+static CMainParams mainParams;
 
 /**
  * Schilling Coin (SCH) Testnet (v3)
@@ -318,30 +305,32 @@ class CTestNetParams : public CMainParams
 public:
     CTestNetParams()
     {
-        m_chain_type = ChainType::TESTNET;
+        networkID = CBaseChainParams::TESTNET;
+        strNetworkID = "test";
 
         genesis = CreateGenesisBlock(1538323043, 1050765, 0x1e0ffff0, 1, 0 * COIN);
         consensus.hashGenesisBlock = genesis.GetHash();
         //assert(consensus.hashGenesisBlock == uint256("0000024c78d7d2fb56363f7777bab06de80307ac751b02e843ca7ae62d2310d2"));
 
         consensus.fPowAllowMinDifficultyBlocks = true;
-        consensus.fPowNoRetargeting = false;
-        consensus.powLimit   = uint256S("0x00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"); // SchillingCoin starting difficulty is 1 / 2^12.
-        consensus.posLimitV1 = uint256S("0x000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
-        consensus.posLimitV2 = uint256S("0x00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+        consensus.powLimit   = ~UINT256_ZERO >> 20; // SchillingCoin starting difficulty is 1 / 2^12.
+        consensus.posLimitV1 = ~UINT256_ZERO >> 24;
+        consensus.posLimitV2 = ~UINT256_ZERO >> 20;
+        consensus.nBudgetCycleBlocks = 144; // Approx 10 cycles per day.
+        consensus.nBudgetFeeConfirmations = 3; // (Only 8-blocks window for finalization on testnet)
         consensus.nCoinbaseMaturity = 15;
         consensus.nFutureTimeDriftPoW = 7200;
         consensus.nFutureTimeDriftPoS = 180;
         consensus.nMasternodeCountDrift = 4; // Number of MN we allow the see-saw payments to be off by.
         consensus.nMaxMoneyOut = 83000000 * COIN;
         consensus.nPoolMaxTransactions = 2;
+        consensus.nProposalEstablishmentTime = 60 * 5; // At least 5 min old to make it into a budget.
         consensus.nStakeMinAge = 60 * 60;
         consensus.nStakeMinDepth = 100;
         consensus.nTargetTimespan = 40 * 60;
         consensus.nTargetTimespanV2 = 30 * 60;
         consensus.nTargetSpacing = 1 * 60;
         consensus.nTimeSlotLength = 15;
-        consensus.strObfuscationPoolDummyAddress = "y57cqfGRkekRyDRNeJiLtYVEbvhXrNbmox";
 
         // Height Based Activations
         consensus.height_last_PoW = 200;
@@ -355,12 +344,6 @@ public:
         consensus.height_start_ZC_PublicSpends = 1106100;
         consensus.height_start_ZC_SerialRangeCheck = 1;
         consensus.height_start_ZC_SerialsV2 = 444020;
-
-        // DIP0002 Transaction Framework
-        consensus.DIP0002Height = 1;
-
-        // PoS transaction-fee distribution
-        consensus.FeeRewardDistributionHeight = 1;
 
         // Zerocoin-related params
         consensus.ZC_Modulus = "25195908475657893494027183240048398571429282126204032027777137836043662020707595556264018525880784"
@@ -390,9 +373,9 @@ public:
         vFixedSeeds.clear();
         vSeeds.clear();
         // nodes with support for servicebits filtering should be at the top
-        vSeeds.emplace_back("schillingcoin-testnet.seed.fuzzbawls.pw");
-        vSeeds.emplace_back("schillingcoin-testnet.seed2.fuzzbawls.pw");
-        vSeeds.emplace_back("testnet.dnsseed.schillingcoin.warrows.dev");
+        vSeeds.push_back(CDNSSeedData("fuzzbawls.pw", "schillingcoin-testnet.seed.fuzzbawls.pw", true));
+        vSeeds.push_back(CDNSSeedData("fuzzbawls.pw", "schillingcoin-testnet.seed2.fuzzbawls.pw", true));
+        vSeeds.push_back(CDNSSeedData("warrows.dev", "testnet.dnsseed.schillingcoin.warrows.dev"));
 
         base58Prefixes[PUBKEY_ADDRESS] = std::vector<unsigned char>(1, 139); // Testnet SchillingCoin addresses start with 'x' or 'y'
         base58Prefixes[SCRIPT_ADDRESS] = std::vector<unsigned char>(1, 19);  // Testnet SchillingCoin script addresses start with '8' or '9'
@@ -404,19 +387,16 @@ public:
         base58Prefixes[EXT_SECRET_KEY] = boost::assign::list_of(0x3a)(0x80)(0x58)(0x37).convert_to_container<std::vector<unsigned char> >();
         // Testnet SchillingCoin BIP44 coin type is '1' (All coin's testnet default)
         nExtCoinType = 1;
-        vFixedSeeds = std::vector<uint8_t>(std::begin(chainparams_seed_test), std::end(chainparams_seed_test));
 
-        checkpointData = {
-            mapCheckpointsTestnet,
-        };
+        convertSeed6(vFixedSeeds, pnSeed6_test, ARRAYLEN(pnSeed6_test));
+    }
 
-        chainTxData = ChainTxData{
-            1575145155,
-            2971390,
-            250 / 86400.0,
-        };
+    const Checkpoints::CCheckpointData& Checkpoints() const
+    {
+        return dataTestnet;
     }
 };
+static CTestNetParams testNetParams;
 
 /**
  * Regression test
@@ -426,7 +406,8 @@ class CRegTestParams : public CTestNetParams
 public:
     CRegTestParams()
     {
-        m_chain_type = ChainType::REGTEST;
+        networkID = CBaseChainParams::REGTEST;
+        strNetworkID = "regtest";
 
         genesis = CreateGenesisBlock(1454124731, 2402015, 0x1e0ffff0, 1, 250 * COIN);
         consensus.hashGenesisBlock = genesis.GetHash();
@@ -434,23 +415,24 @@ public:
         // assert(genesis.hashMerkleRoot == uint256("0x1b2ef6e2f28be914103a277377ae7729dcd125dfeb8bf97bd5964ba72b6dc39b"));
 
         consensus.fPowAllowMinDifficultyBlocks = true;
-        consensus.fPowNoRetargeting = true;
-        consensus.powLimit   = uint256S("0x00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"); // SchillingCoin starting difficulty is 1 / 2^12.
-        consensus.posLimitV1 = uint256S("0x000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
-        consensus.posLimitV2 = uint256S("0x00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+        consensus.powLimit   = ~UINT256_ZERO >> 20; // SchillingCoin starting difficulty is 1 / 2^12.
+        consensus.posLimitV1 = ~UINT256_ZERO >> 24;
+        consensus.posLimitV2 = ~UINT256_ZERO >> 20;
+        consensus.nBudgetCycleBlocks = 144; // Approx 10 cycles per day.
+        consensus.nBudgetFeeConfirmations = 3; // (Only 8-blocks window for finalization on regtest).
         consensus.nCoinbaseMaturity = 100;
         consensus.nFutureTimeDriftPoW = 7200;
         consensus.nFutureTimeDriftPoS = 180;
         consensus.nMasternodeCountDrift = 4; // Num of MN we allow the see-saw payments to be off by.
         consensus.nMaxMoneyOut = 43199500 * COIN;
         consensus.nPoolMaxTransactions = 2;
+        consensus.nProposalEstablishmentTime = 60 * 5; // At least 5 min old to make it into a budget.
         consensus.nStakeMinAge = 0;
         consensus.nStakeMinDepth = 2;
         consensus.nTargetTimespan = 40 * 60;
         consensus.nTargetTimespanV2 = 30 * 60;
         consensus.nTargetSpacing = 1 * 60;
         consensus.nTimeSlotLength = 15;
-        consensus.strObfuscationPoolDummyAddress = "y57cqfGRkekRyDRNeJiLtYVEbvhXrNbmox";
 
         // height based activations
         consensus.height_last_PoW = 250;
@@ -464,12 +446,6 @@ public:
         consensus.height_start_ZC_PublicSpends = 400;
         consensus.height_start_ZC_SerialRangeCheck = 300;
         consensus.height_start_ZC_SerialsV2 = 300;
-
-        // DIP0002 Transaction Framework
-        consensus.DIP0002Height = 1;
-
-        // PoS transaction-fee distribution
-        consensus.FeeRewardDistributionHeight = 1;
 
         // Zerocoin-related params
         consensus.ZC_Modulus = "25195908475657893494027183240048398571429282126204032027777137836043662020707595556264018525880784"
@@ -497,49 +473,53 @@ public:
         pchMessageStart[2] = 0x7e;
         pchMessageStart[3] = 0xac;
         nDefaultPort = 51476;
-        fAllowMultipleAddressesFromGroup = true;
-        nLLMQConnectionRetryTimeout = 1;
-        vFixedSeeds.clear(); //!< Regtest mode doesn't have any fixed seeds.
+
+        vFixedSeeds.clear(); //! Testnet mode doesn't have any fixed seeds.
         vSeeds.clear(); //! Testnet mode doesn't have any DNS seeds.
+    }
 
-        checkpointData = {
-            mapCheckpointsRegtest,
-        };
-
-        chainTxData = ChainTxData{
-            1454124731,
-            0,
-            100 / 86400.0,
-        };
+    const Checkpoints::CCheckpointData& Checkpoints() const
+    {
+        return dataRegtest;
     }
 };
+static CRegTestParams regTestParams;
 
-static std::unique_ptr<const CChainParams> globalChainParams;
+static CChainParams* pCurrentParams = 0;
 
 const CChainParams& Params()
 {
-    assert(globalChainParams);
-    return *globalChainParams;
+    assert(pCurrentParams);
+    return *pCurrentParams;
 }
 
-std::unique_ptr<const CChainParams> CreateChainParams(const ArgsManager& args, const ChainType chain)
+CChainParams& Params(CBaseChainParams::Network network)
 {
-    (void)args;
-
-    switch (chain) {
-    case ChainType::MAIN:
-        return std::make_unique<CMainParams>();
-    case ChainType::TESTNET:
-        return std::make_unique<CTestNetParams>();
-    case ChainType::REGTEST:
-        return std::make_unique<CRegTestParams>();
+    switch (network) {
+    case CBaseChainParams::MAIN:
+        return mainParams;
+    case CBaseChainParams::TESTNET:
+        return testNetParams;
+    case CBaseChainParams::REGTEST:
+        return regTestParams;
+    default:
+        assert(false && "Unimplemented network");
+        return mainParams;
     }
-
-    assert(false);
 }
 
-void SelectParams(const ChainType chain)
+void SelectParams(CBaseChainParams::Network network)
 {
-    SelectBaseParams(chain);
-    globalChainParams = CreateChainParams(gArgs, chain);
+    SelectBaseParams(network);
+    pCurrentParams = &Params(network);
+}
+
+bool SelectParamsFromCommandLine()
+{
+    CBaseChainParams::Network network = NetworkIdFromCommandLine();
+    if (network == CBaseChainParams::MAX_NETWORK_TYPES)
+        return false;
+
+    SelectParams(network);
+    return true;
 }

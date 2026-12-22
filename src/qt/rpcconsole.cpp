@@ -10,21 +10,20 @@
 
 #include "bantablemodel.h"
 #include "clientmodel.h"
+#include "walletmodel.h"
 #include "guiutil.h"
 #include "peertablemodel.h"
-#include "walletmodel.h"
 
 #include "chainparams.h"
-#include "netbase.h"
+#include "main.h"
+#include "netbase.h" //
 #include "rpc/client.h"
 #include "rpc/server.h"
 #include "util/system.h"
-#include "validation.h"
 
-#include "askpassphrasedialog.h"
 #include "init.h"
 #include <startoptionsmain.h>
-
+#include "askpassphrasedialog.h"
 #ifdef ENABLE_WALLET
 #include "wallet/wallet.h"
 #endif
@@ -40,10 +39,10 @@
 #include <QMenu>
 #include <QScrollBar>
 #include <QSignalMapper>
-#include <QStringList>
 #include <QThread>
 #include <QTime>
 #include <QTimer>
+#include <QStringList>
 
 const int CONSOLE_HISTORY = 50;
 const QSize ICON_SIZE(24, 24);
@@ -1031,8 +1030,8 @@ void RPCConsole::updateNodeDetail(const CNodeCombinedStats* stats)
     // This check fails for example if the lock was busy and
     // nodeStateStats couldn't be fetched.
     if (stats->fNodeStateStatsAvailable) {
-        // Ban score is initialized to 0.
-        ui->peerBanScore->setText(QString("%1").arg(stats->nodeStateStats.m_misbehavior_score));
+        // Ban score is init to 0
+        ui->peerBanScore->setText(QString("%1").arg(stats->nodeStateStats.nMisbehavior));
 
         // Sync height is init to -1
         if (stats->nodeStateStats.nSyncHeight > -1)
@@ -1101,8 +1100,8 @@ void RPCConsole::disconnectSelectedNode()
     // Get currently selected peer address
     QString strNode = GUIUtil::getEntryData(ui->peerWidget, 0, PeerTableModel::Address);
     // Find the node, disconnect it and clear the selected node
-    if (g_connman &&
-        g_connman->DisconnectNode(strNode.toStdString())) {
+    if (CNode* bannedNode = FindNode(strNode.toStdString())) {
+        bannedNode->CloseSocketDisconnect();
         clearSelectedNode();
     }
 }
@@ -1115,14 +1114,13 @@ void RPCConsole::banSelectedNode(int bantime)
     // Get currently selected peer address
     QString strNode = GUIUtil::getEntryData(ui->peerWidget, 0, PeerTableModel::Address);
     // Find possible nodes, ban it and clear the selected node
-    if (g_connman &&
-        g_connman->DisconnectNode(strNode.toStdString())) {
+    if (FindNode(strNode.toStdString())) {
         std::string nStr = strNode.toStdString();
         std::string addr;
         int port = 0;
         SplitHostPort(nStr, port, addr);
 
-        g_connman->Ban(CNetAddr(addr), BanReasonManuallyAdded, bantime);
+        CNode::Ban(CNetAddr(addr), BanReasonManuallyAdded, bantime);
 
         clearSelectedNode();
         clientModel->getBanTableModel()->refresh();
@@ -1138,8 +1136,8 @@ void RPCConsole::unbanSelectedNode()
     QString strNode = GUIUtil::getEntryData(ui->banlistWidget, 0, BanTableModel::Address);
     CSubNet possibleSubnet(strNode.toStdString());
 
-    if (possibleSubnet.IsValid() && g_connman) {
-        g_connman->Unban(possibleSubnet);
+    if (possibleSubnet.IsValid()) {
+        CNode::Unban(possibleSubnet);
         clientModel->getBanTableModel()->refresh();
     }
 }

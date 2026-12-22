@@ -1,98 +1,56 @@
 // Copyright (c) 2010 Satoshi Nakamoto
-// Copyright (c) 2009-2022 The Bitcoin Core developers
-// Copyright (c) 2014-2025 The Dash Core developers
-// Copyright (c) 2026 The SchillingCoin developers
-// Distributed under the MIT software license, see the accompanying
+// Copyright (c) 2009-2014 The Bitcoin developers
+// Copyright (c) 2014-2015 The Dash developers
+// Copyright (c) 2015-2019 The PIVX developers
+// Copyright (c) 2018-2020, 2026 The SchillingCoin developers
+// Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <noui.h>
+#include "noui.h"
 
-#include <node/interface_ui.h>
-#include <util/btcsignals.h>
-#include <util/log.h>
-#include <util/translation.h>
+#include "guiinterface.h"
+#include "util.h"
+#include "util/system.h"
 
+#include <cstdio>
+#include <stdint.h>
 #include <string>
 
-/** Store connections so we can disconnect them when suppressing output */
-btcsignals::connection noui_ThreadSafeMessageBoxConn;
-btcsignals::connection noui_ThreadSafeQuestionConn;
-btcsignals::connection noui_InitMessageConn;
-
-void noui_ThreadSafeMessageBox(const bilingual_str& message, unsigned int style)
+static bool noui_ThreadSafeMessageBox(const std::string& message, const std::string& caption, unsigned int style)
 {
     bool fSecure = style & CClientUIInterface::SECURE;
     style &= ~CClientUIInterface::SECURE;
 
     std::string strCaption;
+    // Check for usage of predefined caption
     switch (style) {
     case CClientUIInterface::MSG_ERROR:
-        strCaption = "Error: ";
-        if (!fSecure) LogError("%s\n", message.original);
+        strCaption += _("Error");
         break;
     case CClientUIInterface::MSG_WARNING:
-        strCaption = "Warning: ";
-        if (!fSecure) LogWarning("%s\n", message.original);
+        strCaption += _("Warning");
         break;
     case CClientUIInterface::MSG_INFORMATION:
-        strCaption = "Information: ";
-        if (!fSecure) LogInfo("%s\n", message.original);
+        strCaption += _("Information");
         break;
     default:
-        if (!fSecure) LogInfo("%s%s\n", strCaption, message.original);
+        strCaption += caption; // Use supplied caption (can be empty)
     }
 
-    tfm::format(std::cerr, "%s%s\n", strCaption, message.original);
+    if (!fSecure)
+        LogPrintf("%s: %s\n", strCaption, message);
+    fprintf(stderr, "%s: %s\n", strCaption.c_str(), message.c_str());
+    return false;
 }
 
-bool noui_ThreadSafeQuestion(const bilingual_str& /* ignored interactive message */, const std::string& message, unsigned int style)
+static void noui_InitMessage(const std::string& message)
 {
-    noui_ThreadSafeMessageBox(Untranslated(message), style);
-    return false; // Answer the question with false in the noui context
-}
-
-void noui_InitMessage(const std::string& message)
-{
-    LogInfo("init message: %s", message);
+    LogPrintf("init message: %s\n", message);
 }
 
 void noui_connect()
 {
-    noui_ThreadSafeMessageBoxConn = uiInterface.ThreadSafeMessageBox.connect(noui_ThreadSafeMessageBox);
-    noui_ThreadSafeQuestionConn = uiInterface.ThreadSafeQuestion.connect(noui_ThreadSafeQuestion);
-    noui_InitMessageConn = uiInterface.InitMessage.connect(noui_InitMessage);
-}
-
-void noui_ThreadSafeMessageBoxRedirect(const bilingual_str& message, unsigned int style)
-{
-    LogInfo("%s", message.original);
-}
-
-bool noui_ThreadSafeQuestionRedirect(const bilingual_str& /* ignored interactive message */, const std::string& message, unsigned int style)
-{
-    LogInfo("%s", message);
-    return false;
-}
-
-void noui_InitMessageRedirect(const std::string& message)
-{
-    LogInfo("init message: %s", message);
-}
-
-void noui_test_redirect()
-{
-    noui_ThreadSafeMessageBoxConn.disconnect();
-    noui_ThreadSafeQuestionConn.disconnect();
-    noui_InitMessageConn.disconnect();
-    noui_ThreadSafeMessageBoxConn = uiInterface.ThreadSafeMessageBox.connect(noui_ThreadSafeMessageBoxRedirect);
-    noui_ThreadSafeQuestionConn = uiInterface.ThreadSafeQuestion.connect(noui_ThreadSafeQuestionRedirect);
-    noui_InitMessageConn = uiInterface.InitMessage.connect(noui_InitMessageRedirect);
-}
-
-void noui_reconnect()
-{
-    noui_ThreadSafeMessageBoxConn.disconnect();
-    noui_ThreadSafeQuestionConn.disconnect();
-    noui_InitMessageConn.disconnect();
-    noui_connect();
+    // Connect schillingcoind signal handlers
+    uiInterface.ThreadSafeMessageBox.connect(noui_ThreadSafeMessageBox);
+    uiInterface.InitMessage.connect(noui_InitMessage);
 }

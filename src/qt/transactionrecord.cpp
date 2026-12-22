@@ -5,434 +5,399 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <qt/transactionrecord.h>
-
-#include <interfaces/wallet.h>
-#include <key_io.h>
+#include "key_io.h"
+#include "main.h"
+#include "timedata.h"
+#include "transactionrecord.h"
+#include "wallet/wallet.h"
 
 #include <algorithm>
-#include <cassert>
-#include <cstdint>
-#include <variant>
+#include <stdint.h>
 #include <vector>
 
-#include <QDateTime>
-
-bool TransactionRecord::showTransaction()
-{
-    return true;
-}
-
 /*
- * Decompose a wallet transaction snapshot into individual TransactionRecord
- * entries for use by the Qt transaction model.
+ * Decompose a wallet transaction into individual TransactionRecord entries
+ * for use by the Qt transaction model.
  */
-std::vector<TransactionRecord> TransactionRecord::decomposeTransaction(const interfaces::WalletTx& wtx)
+std::vector<TransactionRecord> TransactionRecord::decomposeTransaction(const CWallet* wallet, const CWalletTx& wtx)
 {
     std::vector<TransactionRecord> parts;
     parts.reserve(4);
 
-    if (!wtx.tx) {
+    const int64_t nTime   = wtx.GetTxTime();
+    const CAmount nCredit = wtx.GetCredit(ISMINE_ALL);
+    const CAmount nDebit  = wtx.GetDebit(ISMINE_ALL);
+    const CAmount nNet    = nCredit - nDebit;
+    const uint256 hash    = wtx.GetHash();
+    const std::map<std::string, std::string>& mapValue = wtx.mapValue;
+
+    // --- Coin stake -----------------------------------------------------------
+    if (wtx.IsCoinStake()) {
+        TransactionRecord sub(hash, nTime, wtx.GetTotalSize());
+
+        CTxDestination address;
+        if (!ExtractDestination(wtx.vout[1].scriptPubKey, address))
+            return parts;
+
+        if (isminetype mine = wallet->IsMine(wtx.vout[1])) {
+            // Cold-stake path
+            if (wtx.HasP2CSOutputs()) {
+                sub.credit = nCredit;
+                sub.debit  = -nDebit;
+                loadHotOrColdStakeOrContract(wallet, wtx, sub);
+                parts.push_back(sub);
+                return parts;
+            } else {
+                // Regular SCH stake reward
+                sub.involvesWatchAddress = (mine & ISMINE_WATCH_ONLY);
+                sub.type    = TransactionRecord::StakeMint;
+                sub.address = EncodeDestination(address);
+                sub.credit  = nNet;
+            }
+        } else {
+            // Masternode reward
+            CTxDestination destMN;
+            const int nIndexMN = static_cast<int>(wtx.vout.size()) - 1;
+            if (ExtractDestination(wtx.vout[nIndexMN].scriptPubKey, destMN) &&
+                IsMine(*wallet, destMN))
+            {
+                isminetype mineMN = wallet->IsMine(wtx.vout[nIndexMN]);
+                sub.involvesWatchAddress = (mineMN & ISMINE_WATCH_ONLY);
+                sub.type    = TransactionRecord::MNReward;
+                sub.address = EncodeDestination(destMN);
+                sub.credit  = wtx.vout[nIndexMN].nValue;
+            }
+        }
+
+        parts.push_back(sub);
+    }
+    // --- Delegation (P2CS outputs) -------------------------------------------
+    else if (wtx.HasP2CSOutputs()) {
+        TransactionRecord sub(hash, nTime, wtx.GetTotalSize());
+        sub.credit = nCredit;
+        sub.debit  = -nDebit;
+        loadHotOrColdStakeOrContract(wallet, wtx, sub, true);
+        parts.push_back(sub);
         return parts;
     }
+    // --- Delegation unlock (P2CS inputs) -------------------------------------
+    else if (wtx.HasP2CSInputs()) {
+        TransactionRecord sub(hash, nTime, wtx.GetTotalSize());
+        loadUnlockColdStake(wallet, wtx, sub);
+        parts.push_back(sub);
+        return parts;
+    }
+    // --- Pure credit or coinbase ---------------------------------------------
+    else if (nNet > 0 || wtx.IsCoinBase()) {
+        for (const CTxOut& txout : wtx.vout) {
+            isminetype mine = wallet->IsMine(txout);
+            if (!mine)
+                continue;
 
-    const int64_t nTime{wtx.time};
-    const CAmount nCredit{wtx.credit};
-    const CAmount nDebit{wtx.debit};
-    const CAmount nNet{nCredit - nDebit};
-    const Txid hash{wtx.tx->GetHash()};
-    const unsigned int tx_size{wtx.tx->GetTotalSize()};
+            TransactionRecord sub(hash, nTime, wtx.GetTotalSize());
+            CTxDestination address;
 
-    if (wtx.is_coinstake) {
-        TransactionRecord sub(hash, nTime, tx_size);
+            sub.idx   = static_cast<int>(parts.size()); // sequence index
+            sub.credit = txout.nValue;
+            sub.involvesWatchAddress = (mine & ISMINE_WATCH_ONLY);
 
-        if (wtx.has_p2cs_outputs) {
-            sub.credit = nCredit;
-            sub.debit = -nDebit;
-            loadHotOrColdStakeOrContract(wtx, sub);
-            parts.push_back(sub);
-            return parts;
-        }
-
-        if (wtx.tx->vout.size() > 1 && wtx.txout_is_mine.size() > 1 &&
-            wtx.txout_is_mine[1]) {
-            sub.idx = 1;
-            sub.type = TransactionRecord::StakeMint;
-            sub.credit = nNet;
-            sub.involvesWatchAddress =
-                wtx.txout_is_watch_only.size() > 1 &&
-                wtx.txout_is_watch_only[1];
-
-            if (wtx.txout_address.size() > 1 &&
-                !std::holds_alternative<CNoDestination>(wtx.txout_address[1])) {
-                sub.address = EncodeDestination(wtx.txout_address[1]);
+            if (ExtractDestination(txout.scriptPubKey, address) &&
+                IsMine(*wallet, address))
+            {
+                // Received to a standard SCH address
+                sub.type    = TransactionRecord::RecvWithAddress;
+                sub.address = EncodeDestination(address);
+            } else {
+                // Received via non-standard means (IP, multisig, etc.)
+                sub.type    = TransactionRecord::RecvFromOther;
+                auto itFrom = mapValue.find("from");
+                sub.address = (itFrom != mapValue.end()) ? itFrom->second : "";
             }
 
+            if (wtx.IsCoinBase())
+                sub.type = TransactionRecord::Generated;
+
             parts.push_back(sub);
-            return parts;
+        }
+    }
+    // --- Debits / mixed transactions -----------------------------------------
+    else {
+        bool involvesWatchAddress = false;
+        isminetype fAllFromMe = ISMINE_SPENDABLE;
+
+        // Inputs: determine if all from wallet and whether any are watch-only
+        for (const CTxIn& txin : wtx.vin) {
+            isminetype mine = wallet->IsMine(txin);
+            if (mine & ISMINE_WATCH_ONLY)
+                involvesWatchAddress = true;
+            if (fAllFromMe > mine)
+                fAllFromMe = mine;
         }
 
-        if (!wtx.tx->vout.empty()) {
-            const std::size_t masternode_index{wtx.tx->vout.size() - 1};
+        isminetype fAllToMe = ISMINE_SPENDABLE;
+        int nToMe = 0;
 
-            if (masternode_index < wtx.txout_is_mine.size() &&
-                wtx.txout_is_mine[masternode_index]) {
-                sub.idx = static_cast<int>(masternode_index);
-                sub.type = TransactionRecord::MNReward;
-                sub.credit = wtx.tx->vout[masternode_index].nValue;
-                sub.involvesWatchAddress =
-                    masternode_index < wtx.txout_is_watch_only.size() &&
-                    wtx.txout_is_watch_only[masternode_index];
+        // Outputs: determine if all to wallet and whether any are watch-only
+        for (const CTxOut& txout : wtx.vout) {
+            if (wallet->IsMine(txout))
+                ++nToMe;
 
-                if (masternode_index < wtx.txout_address.size() &&
-                    !std::holds_alternative<CNoDestination>(
-                        wtx.txout_address[masternode_index])) {
-                    sub.address =
-                        EncodeDestination(wtx.txout_address[masternode_index]);
+            isminetype mine = wallet->IsMine(txout);
+            if (mine & ISMINE_WATCH_ONLY)
+                involvesWatchAddress = true;
+            if (fAllToMe > mine)
+                fAllToMe = mine;
+        }
+
+        // Payment to self
+        if (fAllFromMe && fAllToMe) {
+            TransactionRecord sub(hash, nTime, wtx.GetTotalSize());
+            sub.type    = TransactionRecord::SendToSelf;
+            sub.address = "";
+
+            CTxDestination address;
+            if (ExtractDestination(wtx.vout[0].scriptPubKey, address))
+                sub.address = EncodeDestination(address);
+
+            const CAmount nChange = wtx.GetChange();
+            sub.debit  = -(nDebit - nChange);
+            sub.credit =  (nCredit - nChange);
+
+            parts.push_back(sub);
+            parts.back().involvesWatchAddress = involvesWatchAddress;
+        }
+        // Pure debit (send to others)
+        else if (fAllFromMe) {
+            CAmount nTxFee = nDebit - wtx.GetValueOut();
+
+            for (unsigned int nOut = 0; nOut < wtx.vout.size(); ++nOut) {
+                const CTxOut& txout = wtx.vout[nOut];
+
+                // Skip change back to self
+                if (wallet->IsMine(txout))
+                    continue;
+
+                TransactionRecord sub(hash, nTime, wtx.GetTotalSize());
+                sub.idx = static_cast<int>(parts.size());
+                sub.involvesWatchAddress = involvesWatchAddress;
+
+                CTxDestination address;
+                if (ExtractDestination(txout.scriptPubKey, address)) {
+                    sub.type    = TransactionRecord::SendToAddress;
+                    sub.address = EncodeDestination(address);
+                } else {
+                    sub.type    = TransactionRecord::SendToOther;
+                    auto itTo   = mapValue.find("to");
+                    sub.address = (itTo != mapValue.end()) ? itTo->second : "";
                 }
 
+                CAmount nValue = txout.nValue;
+                if (nTxFee > 0) {
+                    nValue += nTxFee;
+                    nTxFee = 0;
+                }
+
+                sub.debit = -nValue;
                 parts.push_back(sub);
             }
         }
-
-        return parts;
-    }
-
-    if (wtx.has_p2cs_outputs) {
-        TransactionRecord sub(hash, nTime, tx_size);
-        sub.credit = nCredit;
-        sub.debit = -nDebit;
-        loadHotOrColdStakeOrContract(wtx, sub, true);
-        parts.push_back(sub);
-        return parts;
-    }
-
-    if (wtx.has_p2cs_inputs) {
-        TransactionRecord sub(hash, nTime, tx_size);
-        loadUnlockColdStake(wtx, sub);
-        parts.push_back(sub);
-        return parts;
-    }
-
-    if (nNet > 0 || wtx.is_coinbase) {
-        for (std::size_t output_index = 0;
-             output_index < wtx.tx->vout.size();
-             ++output_index) {
-            if (output_index >= wtx.txout_is_mine.size() ||
-                !wtx.txout_is_mine[output_index]) {
-                continue;
-            }
-
-            const CTxOut& txout{wtx.tx->vout[output_index]};
-            TransactionRecord sub(hash, nTime, tx_size);
-
-            sub.idx = static_cast<int>(output_index);
-            sub.credit = txout.nValue;
-            sub.involvesWatchAddress =
-                output_index < wtx.txout_is_watch_only.size() &&
-                wtx.txout_is_watch_only[output_index];
-
-            if (output_index < wtx.txout_address.size() &&
-                output_index < wtx.txout_address_is_mine.size() &&
-                wtx.txout_address_is_mine[output_index] &&
-                !std::holds_alternative<CNoDestination>(
-                    wtx.txout_address[output_index])) {
-                sub.type = TransactionRecord::RecvWithAddress;
-                sub.address =
-                    EncodeDestination(wtx.txout_address[output_index]);
-            } else {
-                sub.type = TransactionRecord::RecvFromOther;
-                sub.address = wtx.from.value_or("");
-            }
-
-            if (wtx.is_coinbase) {
-                sub.type = TransactionRecord::Generated;
-            }
-
+        // Mixed / complex transaction
+        else {
+            TransactionRecord sub(
+                hash,
+                nTime,
+                wtx.GetTotalSize(),
+                TransactionRecord::Other,
+                "",
+                nNet,
+                0
+            );
+            sub.involvesWatchAddress = involvesWatchAddress;
             parts.push_back(sub);
         }
-
-        return parts;
     }
-
-    const bool all_from_me{
-        !wtx.txin_is_mine.empty() &&
-        std::all_of(
-            wtx.txin_is_mine.begin(),
-            wtx.txin_is_mine.end(),
-            [](bool mine) { return mine; })};
-
-    const bool all_to_me{
-        !wtx.txout_is_mine.empty() &&
-        std::all_of(
-            wtx.txout_is_mine.begin(),
-            wtx.txout_is_mine.end(),
-            [](bool mine) { return mine; })};
-
-    const bool involves_watch_address{
-        std::any_of(
-            wtx.txin_is_watch_only.begin(),
-            wtx.txin_is_watch_only.end(),
-            [](bool watch_only) { return watch_only; }) ||
-        std::any_of(
-            wtx.txout_is_watch_only.begin(),
-            wtx.txout_is_watch_only.end(),
-            [](bool watch_only) { return watch_only; })};
-
-    if (all_from_me && all_to_me) {
-        TransactionRecord sub(hash, nTime, tx_size);
-        sub.type = TransactionRecord::SendToSelf;
-        sub.debit = -(nDebit - wtx.change);
-        sub.credit = nCredit - wtx.change;
-        sub.involvesWatchAddress = involves_watch_address;
-
-        if (!wtx.txout_address.empty() &&
-            !std::holds_alternative<CNoDestination>(
-                wtx.txout_address.front())) {
-            sub.address = EncodeDestination(wtx.txout_address.front());
-        }
-
-        parts.push_back(sub);
-        return parts;
-    }
-
-    if (all_from_me) {
-        CAmount transaction_fee{nDebit - wtx.tx->GetValueOut()};
-
-        for (std::size_t output_index = 0;
-             output_index < wtx.tx->vout.size();
-             ++output_index) {
-            if (output_index < wtx.txout_is_change.size() &&
-                wtx.txout_is_change[output_index]) {
-                continue;
-            }
-
-            const CTxOut& txout{wtx.tx->vout[output_index]};
-            TransactionRecord sub(hash, nTime, tx_size);
-
-            sub.idx = static_cast<int>(output_index);
-            sub.involvesWatchAddress = involves_watch_address;
-
-            if (output_index < wtx.txout_address.size() &&
-                !std::holds_alternative<CNoDestination>(
-                    wtx.txout_address[output_index])) {
-                sub.type = TransactionRecord::SendToAddress;
-                sub.address =
-                    EncodeDestination(wtx.txout_address[output_index]);
-            } else {
-                sub.type = TransactionRecord::SendToOther;
-                sub.address = wtx.comment_to.value_or("");
-            }
-
-            CAmount value{txout.nValue};
-            if (transaction_fee > 0) {
-                value += transaction_fee;
-                transaction_fee = 0;
-            }
-
-            sub.debit = -value;
-            parts.push_back(sub);
-        }
-
-        return parts;
-    }
-
-    TransactionRecord sub(
-        hash,
-        nTime,
-        tx_size,
-        TransactionRecord::Other,
-        "",
-        nNet,
-        0);
-    sub.involvesWatchAddress = involves_watch_address;
-    parts.push_back(sub);
 
     return parts;
 }
 
 // -----------------------------------------------------------------------------
-/**
- * Classify a cold-stake unlock from the immutable wallet transaction snapshot.
- *
- * The wallet interface owns all CWallet and CWalletTx access. Qt consumes only
- * the ownership, watch-only, amount, and owner-destination values captured in
- * interfaces::WalletTx.
- */
+// Cold-stake unlock helper
+// -----------------------------------------------------------------------------
 void TransactionRecord::loadUnlockColdStake(
-        const interfaces::WalletTx& wtx,
+        const CWallet* wallet,
+        const CWalletTx& wtx,
         TransactionRecord& record)
 {
     record.involvesWatchAddress = false;
 
-    std::size_t p2cs_input_index{wtx.txin_p2cs_owner_address.size()};
+    const CScript* p2csScript = nullptr;
+    bool isSpendable = false;
 
-    for (std::size_t input_index = 0;
-         input_index < wtx.txin_p2cs_owner_address.size();
-         ++input_index) {
-        if (!std::holds_alternative<CNoDestination>(
-                wtx.txin_p2cs_owner_address[input_index])) {
-            p2cs_input_index = input_index;
+    for (const auto& input : wtx.vin) {
+        const CWalletTx* tx = wallet->GetWalletTx(input.prevout.hash);
+        if (tx && tx->vout[input.prevout.n].scriptPubKey.IsPayToColdStaking()) {
+            p2csScript = &tx->vout[input.prevout.n].scriptPubKey;
+            isSpendable = (wallet->IsMine(input) & ISMINE_SPENDABLE_ALL);
             break;
         }
     }
 
-    const bool is_spendable{
-        p2cs_input_index < wtx.txin_p2cs_is_spendable.size() &&
-        wtx.txin_p2cs_is_spendable[p2cs_input_index]};
-
-    record.involvesWatchAddress =
-        p2cs_input_index < wtx.txin_is_watch_only.size() &&
-        wtx.txin_is_watch_only[p2cs_input_index];
-
-    if (is_spendable) {
-        record.type = TransactionRecord::P2CSUnlockOwner;
-        record.debit = -wtx.stake_delegation_debit;
-        record.credit = wtx.credit;
+    if (isSpendable) {
+        // Owner unlocking their cold stake
+        record.type   = TransactionRecord::P2CSUnlockOwner;
+        record.debit  = -(wtx.GetStakeDelegationDebit());
+        record.credit =  (wtx.GetCredit(ISMINE_ALL));
     } else {
-        record.type = TransactionRecord::P2CSUnlockStaker;
-        record.debit = -wtx.cold_staking_debit;
-        record.credit = -wtx.cold_staking_credit;
+        // Hot node observing the unlock
+        record.type   = TransactionRecord::P2CSUnlockStaker;
+        record.debit  = -(wtx.GetColdStakingDebit());
+        record.credit = -(wtx.GetColdStakingCredit());
     }
 
-    if (p2cs_input_index < wtx.txin_p2cs_owner_address.size()) {
-        record.address =
-            EncodeDestination(wtx.txin_p2cs_owner_address[p2cs_input_index]);
-    }
+    ExtractAddress(*p2csScript, false, record.address);
 }
 
-/**
- * Classify a P2CS delegation, delegated stake, or hot stake from the immutable
- * wallet transaction snapshot.
- */
-void TransactionRecord::loadHotOrColdStakeOrContract(
-        const interfaces::WalletTx& wtx,
-        TransactionRecord& record,
-        bool isContract)
+void TransactionRecord::loadHotOrColdStakeOrContract(const CWallet* wallet, const CWalletTx& wtx, TransactionRecord& record, bool isContract)
 {
     record.involvesWatchAddress = false;
 
-    std::size_t p2cs_output_index{wtx.txout_p2cs_owner_address.size()};
-
-    for (std::size_t output_index = 0;
-         output_index < wtx.txout_p2cs_owner_address.size();
-         ++output_index) {
-        if (!std::holds_alternative<CNoDestination>(
-                wtx.txout_p2cs_owner_address[output_index])) {
-            p2cs_output_index = output_index;
+    // Get the p2cs
+    CTxOut p2csUtxo;
+    for (unsigned int nOut = 0; nOut < wtx.vout.size(); nOut++) {
+        const CTxOut &txout = wtx.vout[nOut];
+        if (txout.scriptPubKey.IsPayToColdStaking()) {
+            p2csUtxo = txout;
             break;
         }
     }
 
-    const bool is_spendable{
-        p2cs_output_index < wtx.txout_p2cs_is_spendable.size() &&
-        wtx.txout_p2cs_is_spendable[p2cs_output_index]};
-
-    record.involvesWatchAddress =
-        p2cs_output_index < wtx.txout_is_watch_only.size() &&
-        wtx.txout_is_watch_only[p2cs_output_index];
+    bool isSpendable = (wallet->IsMine(p2csUtxo) & ISMINE_SPENDABLE_DELEGATED);
+    bool isFromMe = wallet->IsFromMe(wtx);
 
     if (isContract) {
-        if (is_spendable && wtx.is_from_me) {
+        if (isSpendable && isFromMe) {
+            // Wallet delegating balance
             record.type = TransactionRecord::P2CSDelegationSentOwner;
-        } else if (wtx.is_from_me) {
+        } else if (isFromMe){
+            // Wallet delegating balance and transfering ownership
             record.type = TransactionRecord::P2CSDelegationSent;
         } else {
+            // Wallet receiving a delegation
             record.type = TransactionRecord::P2CSDelegation;
         }
-    } else if (is_spendable) {
-        record.type = TransactionRecord::StakeDelegated;
-        record.credit = wtx.stake_delegation_credit;
-        record.debit = -wtx.stake_delegation_debit;
     } else {
-        record.type = TransactionRecord::StakeHot;
+        // Stake
+        if (isSpendable) {
+            // Offline wallet receiving an stake due a delegation
+            record.type = TransactionRecord::StakeDelegated;
+            record.credit = wtx.GetCredit(ISMINE_SPENDABLE_DELEGATED);
+            record.debit = -(wtx.GetDebit(ISMINE_SPENDABLE_DELEGATED));
+        } else {
+            // Online wallet receiving an stake due a received utxo delegation that won a block.
+            record.type = TransactionRecord::StakeHot;
+        }
     }
 
-    if (p2cs_output_index < wtx.txout_p2cs_owner_address.size()) {
-        record.address =
-            EncodeDestination(wtx.txout_p2cs_owner_address[p2cs_output_index]);
+    // Extract and set the owner address
+    ExtractAddress(p2csUtxo.scriptPubKey, false, record.address);
+}
+
+bool TransactionRecord::ExtractAddress(const CScript& scriptPubKey, bool fColdStake, std::string& addressStr) {
+    CTxDestination address;
+    if (!ExtractDestination(scriptPubKey, address, fColdStake)) {
+        // this shouldn't happen..
+        addressStr = "No available address";
+        return false;
+    } else {
+        addressStr = EncodeDestination(address, fColdStake);
+        return true;
     }
 }
 
-void TransactionRecord::updateStatus(
-        const interfaces::WalletTxStatus& wtx,
-        const uint256& block_hash,
-        int numBlocks,
-        int64_t block_time)
+void TransactionRecord::updateStatus(const CWalletTx& wtx)
 {
-    status.sortKey = strprintf(
-        "%010d-%01d-%010u-%03d",
-        wtx.block_height,
-        (wtx.is_coinbase || wtx.is_coinstake) ? 1 : 0,
-        wtx.time_received,
+    AssertLockHeld(cs_main);
+    int chainHeight = chainActive.Height();
+
+    CBlockIndex *pindex = nullptr;
+    // Find the block the tx is in
+    BlockMap::iterator mi = mapBlockIndex.find(wtx.hashBlock);
+    if (mi != mapBlockIndex.end())
+        pindex = (*mi).second;
+
+    // Determine transaction status
+
+    // Update time if needed
+    int64_t nTxTime = wtx.GetTxTime();
+    if (time != nTxTime) time = nTxTime;
+
+    // Sort order, unrecorded transactions sort to the top
+    status.sortKey = strprintf("%010d-%01d-%010u-%03d",
+        (pindex ? pindex->nHeight : std::numeric_limits<int>::max()),
+        (wtx.IsCoinBase() ? 1 : 0),
+        time,
         idx);
 
-    status.countsForBalance =
-        wtx.is_trusted && !(wtx.blocks_to_maturity > 0);
-    status.depth = wtx.depth_in_main_chain;
-    status.m_cur_block_hash = block_hash;
-    status.open_for = 0;
+    bool fConflicted = false;
+    int depth = 0;
+    bool isTrusted = wtx.IsTrusted(depth, fConflicted);
+    const bool isOffline = (GetAdjustedTime() - wtx.nTimeReceived > 2 * 60 && wtx.GetRequestCount() == 0);
+    int nBlocksToMaturity = (wtx.IsCoinBase() || wtx.IsCoinStake()) ? std::max(0, (Params().GetConsensus().nCoinbaseMaturity + 1) - depth) : 0;
 
-    const bool is_offline{
-        QDateTime::currentSecsSinceEpoch() -
-                static_cast<int64_t>(wtx.time_received) >
-            2 * 60 &&
-        wtx.request_count == 0};
+    status.countsForBalance = isTrusted && !(nBlocksToMaturity > 0);
+    status.cur_num_blocks = chainHeight;
+    status.depth = depth;
 
-    if (wtx.lock_time != 0 &&
-        (wtx.lock_time < LOCKTIME_THRESHOLD
-             ? wtx.lock_time >= static_cast<uint32_t>(numBlocks + 1)
-             : wtx.lock_time >= static_cast<uint32_t>(block_time))) {
-        if (wtx.lock_time < LOCKTIME_THRESHOLD) {
+    if (!IsFinalTx(wtx, chainHeight + 1)) {
+        if (wtx.nLockTime < LOCKTIME_THRESHOLD) {
             status.status = TransactionStatus::OpenUntilBlock;
-            status.open_for =
-                static_cast<qint64>(wtx.lock_time) - numBlocks;
+            status.open_for = wtx.nLockTime - chainHeight;
         } else {
             status.status = TransactionStatus::OpenUntilDate;
-            status.open_for = wtx.lock_time;
+            status.open_for = wtx.nLockTime;
         }
-    } else if (
-        type == TransactionRecord::Generated ||
-        type == TransactionRecord::StakeMint ||
-        type == TransactionRecord::MNReward ||
-        type == TransactionRecord::StakeDelegated ||
-        type == TransactionRecord::StakeHot) {
-        if (wtx.blocks_to_maturity > 0) {
-            status.status = TransactionStatus::Immature;
-            status.matures_in = wtx.blocks_to_maturity;
+    }
+    // For generated transactions, determine maturity
+    else if (type == TransactionRecord::Generated ||
+            type == TransactionRecord::StakeMint ||
+            type == TransactionRecord::MNReward ||
+            type == TransactionRecord::StakeDelegated ||
+            type == TransactionRecord::StakeHot) {
 
-            if (!wtx.is_in_main_chain || status.depth < 0) {
+        if (nBlocksToMaturity > 0) {
+            status.status = TransactionStatus::Immature;
+            status.matures_in = nBlocksToMaturity;
+
+            if (status.depth >= 0 && !fConflicted) {
+                // Check if the block was requested by anyone
+                if (isOffline)
+                    status.status = TransactionStatus::MaturesWarning;
+            } else {
                 status.status = TransactionStatus::NotAccepted;
-            } else if (is_offline) {
-                status.status = TransactionStatus::MaturesWarning;
             }
         } else {
             status.status = TransactionStatus::Confirmed;
             status.matures_in = 0;
         }
-    } else if (status.depth < 0) {
-        status.status = TransactionStatus::Conflicted;
-    } else if (status.depth == 0) {
-        status.status = wtx.is_abandoned
-            ? TransactionStatus::Abandoned
-            : is_offline
-                ? TransactionStatus::Offline
-                : TransactionStatus::Unconfirmed;
-    } else if (status.depth < RecommendedNumConfirmations) {
-        status.status = TransactionStatus::Confirming;
     } else {
-        status.status = TransactionStatus::Confirmed;
+        if (status.depth < 0 || fConflicted) {
+            status.status = TransactionStatus::Conflicted;
+        } else if (isOffline) {
+            status.status = TransactionStatus::Offline;
+        } else if (status.depth == 0) {
+            status.status = TransactionStatus::Unconfirmed;
+        } else if (status.depth < RecommendedNumConfirmations) {
+            status.status = TransactionStatus::Confirming;
+        } else {
+            status.status = TransactionStatus::Confirmed;
+        }
     }
-
-    status.needsUpdate = false;
 }
 
-bool TransactionRecord::statusUpdateNeeded(
-        const uint256& block_hash) const
+bool TransactionRecord::statusUpdateNeeded()
 {
-    assert(!block_hash.IsNull());
-    return status.m_cur_block_hash != block_hash ||
-           status.needsUpdate;
+    AssertLockHeld(cs_main);
+    return status.cur_num_blocks != chainActive.Height();
 }
 
 QString TransactionRecord::getTxID() const

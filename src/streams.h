@@ -1,510 +1,311 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
-// Copyright (c) 2009-2022 The Bitcoin Core developers
-// Copyright (c) 2026 The SchillingCoin developers
-// Distributed under the MIT software license, see the accompanying
+// Copyright (c) 2009-2014 The Bitcoin developers
+// Copyright (c) 2017-2019 The PIVX developers
+// Copyright (c) 2018-2020, 2026 The SchillingCoin developers
+// Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #ifndef SCHILLINGCOIN_STREAMS_H
 #define SCHILLINGCOIN_STREAMS_H
 
-#include <serialize.h>
-#include <span.h>
-#include <support/allocators/zeroafterfree.h>
-#include <util/overflow.h>
+#include "allocators.h"
+#include "serialize.h"
+#include "support/allocators/zeroafterfree.h"
 
 #include <algorithm>
 #include <assert.h>
-#include <cstddef>
-#include <cstdio>
 #include <ios>
 #include <limits>
-#include <optional>
+#include <map>
+#include <set>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <string>
 #include <utility>
 #include <vector>
-
-namespace util {
-inline void Xor(Span<std::byte> write, Span<const std::byte> key, size_t key_offset = 0)
-{
-    if (key.size() == 0) {
-        return;
-    }
-    key_offset %= key.size();
-
-    for (size_t i = 0, j = key_offset; i != write.size(); i++) {
-        write[i] ^= key[j++];
-
-        // This potentially acts on very many bytes of data, so it's
-        // important that we calculate `j`, i.e. the `key` index in this
-        // way instead of doing a %, which would effectively be a division
-        // for each byte Xor'd -- much slower than need be.
-        if (j == key.size())
-            j = 0;
-    }
-}
-} // namespace util
-
-template<typename Stream>
-class OverrideStream
-{
-    Stream* stream;
-
-    const int nType;
-    const int nVersion;
-
-public:
-    OverrideStream(Stream* stream_, int nType_, int nVersion_) : stream(stream_), nType(nType_), nVersion(nVersion_) {}
-
-    template<typename T>
-    OverrideStream<Stream>& operator<<(const T& obj)
-    {
-        ::Serialize(*this, obj);
-        return (*this);
-    }
-
-    template<typename T>
-    OverrideStream<Stream>& operator>>(T&& obj)
-    {
-        ::Unserialize(*this, obj);
-        return (*this);
-    }
-
-    void write(std::span<const std::byte> src)
-    {
-        stream->write(src);
-    }
-
-    void read(std::span<std::byte> dst)
-    {
-        stream->read(dst);
-    }
-
-    int GetVersion() const { return nVersion; }
-    int GetType() const { return nType; }
-    Stream& GetStream() { return *stream; }
-    size_t size() const { return stream->size(); }
-    void ignore(size_t size) { return stream->ignore(size); }
-};
-
-/* Minimal stream for overwriting and/or appending to an existing byte vector
- *
- * The referenced vector will grow as necessary
- */
-class CVectorWriter
-{
- public:
-
-/*
- * @param[in]  nTypeIn Serialization Type
- * @param[in]  nVersionIn Serialization Version (including any flags)
- * @param[in]  vchDataIn  Referenced byte vector to overwrite/append
- * @param[in]  nPosIn Starting position. Vector index where writes should start. The vector will initially
- *                    grow as necessary to max(nPosIn, vec.size()). So to append, use vec.size().
-*/
-    CVectorWriter(int nTypeIn, int nVersionIn, std::vector<unsigned char>& vchDataIn, size_t nPosIn) : nType(nTypeIn), nVersion(nVersionIn), vchData(vchDataIn), nPos(nPosIn)
-    {
-        if(nPos > vchData.size())
-            vchData.resize(nPos);
-    }
-/*
- * (other params same as above)
- * @param[in]  args  A list of items to serialize starting at nPosIn.
-*/
-    template <typename... Args>
-    CVectorWriter(int nTypeIn, int nVersionIn, std::vector<unsigned char>& vchDataIn, size_t nPosIn, Args&&... args) : CVectorWriter(nTypeIn, nVersionIn, vchDataIn, nPosIn)
-    {
-        ::SerializeMany(*this, std::forward<Args>(args)...);
-    }
-    void write(std::span<const std::byte> src)
-    {
-        assert(nPos <= vchData.size());
-        size_t nOverwrite = std::min(src.size(), vchData.size() - nPos);
-        if (nOverwrite) {
-            memcpy(vchData.data() + nPos, src.data(), nOverwrite);
-        }
-        if (nOverwrite < src.size()) {
-            vchData.insert(vchData.end(), UCharCast(src.data()) + nOverwrite, UCharCast(src.data() + src.size()));
-        }
-        nPos += src.size();
-    }
-    template<typename T>
-    CVectorWriter& operator<<(const T& obj)
-    {
-        ::Serialize(*this, obj);
-        return (*this);
-    }
-    int GetVersion() const
-    {
-        return nVersion;
-    }
-    int GetType() const
-    {
-        return nType;
-    }
-    size_t size() const
-    {
-        return vchData.size() - nPos;
-    }
-private:
-    const int nType;
-    const int nVersion;
-    std::vector<unsigned char>& vchData;
-    size_t nPos;
-};
-
-/** Minimal stream for reading from an existing byte array by Span.
- */
-class SpanReader
-{
-private:
-    const int m_type;
-    const int m_version;
-    Span<const unsigned char> m_data;
-
-public:
-
-    /**
-     * @param[in]  type Serialization Type
-     * @param[in]  version Serialization Version (including any flags)
-     * @param[in]  data Referenced byte vector to overwrite/append
-     */
-    SpanReader(int type, int version, Span<const unsigned char> data)
-        : m_type(type), m_version(version), m_data(data) {}
-
-    template<typename T>
-    SpanReader& operator>>(T&& obj)
-    {
-        ::Unserialize(*this, obj);
-        return (*this);
-    }
-
-    int GetVersion() const { return m_version; }
-    int GetType() const { return m_type; }
-
-    size_t size() const { return m_data.size(); }
-    bool empty() const { return m_data.empty(); }
-
-    void read(Span<std::byte> dst)
-    {
-        if (dst.size() == 0) {
-            return;
-        }
-
-        // Read from the beginning of the buffer
-        if (dst.size() > m_data.size()) {
-            throw std::ios_base::failure("SpanReader::read(): end of data");
-        }
-        memcpy(dst.data(), m_data.data(), dst.size());
-        m_data = m_data.subspan(dst.size());
-    }
-};
 
 /** Double ended buffer combining vector and stream-like interfaces.
  *
  * >> and << read and write unformatted data using the above serialization templates.
  * Fills with data in linear time; some stringstream implementations take N^2 time.
  */
-class DataStream
+class CDataStream
 {
 protected:
-    using vector_type = SerializeData;
+    typedef CSerializeData vector_type;
     vector_type vch;
-    vector_type::size_type m_read_pos{0};
+    unsigned int nReadPos;
 
 public:
-    typedef vector_type::allocator_type   allocator_type;
-    typedef vector_type::size_type        size_type;
-    typedef vector_type::difference_type  difference_type;
-    typedef vector_type::reference        reference;
-    typedef vector_type::const_reference  const_reference;
-    typedef vector_type::value_type       value_type;
-    typedef vector_type::iterator         iterator;
-    typedef vector_type::const_iterator   const_iterator;
+    int nType;
+    int nVersion;
+
+    typedef vector_type::allocator_type allocator_type;
+    typedef vector_type::size_type size_type;
+    typedef vector_type::difference_type difference_type;
+    typedef vector_type::reference reference;
+    typedef vector_type::const_reference const_reference;
+    typedef vector_type::value_type value_type;
+    typedef vector_type::iterator iterator;
+    typedef vector_type::const_iterator const_iterator;
     typedef vector_type::reverse_iterator reverse_iterator;
 
-    explicit DataStream() = default;
-    explicit DataStream(std::span<const uint8_t> sp) : DataStream{std::as_bytes(sp)} {}
-    explicit DataStream(std::span<const value_type> sp) : vch(sp.data(), sp.data() + sp.size()) {}
+    explicit CDataStream(int nTypeIn, int nVersionIn)
+    {
+        Init(nTypeIn, nVersionIn);
+    }
+
+    CDataStream(const_iterator pbegin, const_iterator pend, int nTypeIn, int nVersionIn) : vch(pbegin, pend)
+    {
+        Init(nTypeIn, nVersionIn);
+    }
+
+#if !defined(_MSC_VER) || _MSC_VER >= 1300
+    CDataStream(const char* pbegin, const char* pend, int nTypeIn, int nVersionIn) : vch(pbegin, pend)
+    {
+        Init(nTypeIn, nVersionIn);
+    }
+#endif
+
+    CDataStream(const vector_type& vchIn, int nTypeIn, int nVersionIn) : vch(vchIn.begin(), vchIn.end())
+    {
+        Init(nTypeIn, nVersionIn);
+    }
+
+    CDataStream(const std::vector<char>& vchIn, int nTypeIn, int nVersionIn) : vch(vchIn.begin(), vchIn.end())
+    {
+        Init(nTypeIn, nVersionIn);
+    }
+
+    CDataStream(const std::vector<unsigned char>& vchIn, int nTypeIn, int nVersionIn) : vch(vchIn.begin(), vchIn.end())
+    {
+        Init(nTypeIn, nVersionIn);
+    }
+
+    void Init(int nTypeIn, int nVersionIn)
+    {
+        nReadPos = 0;
+        nType = nTypeIn;
+        nVersion = nVersionIn;
+    }
+
+    CDataStream& operator+=(const CDataStream& b)
+    {
+        vch.insert(vch.end(), b.begin(), b.end());
+        return *this;
+    }
+
+    friend CDataStream operator+(const CDataStream& a, const CDataStream& b)
+    {
+        CDataStream ret = a;
+        ret += b;
+        return (ret);
+    }
 
     std::string str() const
     {
-        return std::string{UCharCast(data()), UCharCast(data() + size())};
+        return (std::string(begin(), end()));
     }
-
 
     //
     // Vector subset
     //
-    const_iterator begin() const                     { return vch.begin() + m_read_pos; }
-    iterator begin()                                 { return vch.begin() + m_read_pos; }
-    const_iterator end() const                       { return vch.end(); }
-    iterator end()                                   { return vch.end(); }
-    size_type size() const                           { return vch.size() - m_read_pos; }
-    bool empty() const                               { return vch.size() == m_read_pos; }
-    void resize(size_type n, value_type c = value_type{}) { vch.resize(n + m_read_pos, c); }
-    void reserve(size_type n)                        { vch.reserve(n + m_read_pos); }
-    const_reference operator[](size_type pos) const  { return vch[pos + m_read_pos]; }
-    reference operator[](size_type pos)              { return vch[pos + m_read_pos]; }
-    void clear()                                     { vch.clear(); m_read_pos = 0; }
-    value_type* data()                               { return vch.data() + m_read_pos; }
-    const value_type* data() const                   { return vch.data() + m_read_pos; }
+    const_iterator begin() const { return vch.begin() + nReadPos; }
+    iterator begin() { return vch.begin() + nReadPos; }
+    const_iterator end() const { return vch.end(); }
+    iterator end() { return vch.end(); }
+    size_type size() const { return vch.size() - nReadPos; }
+    bool empty() const { return vch.size() == nReadPos; }
+    void resize(size_type n, value_type c = 0) { vch.resize(n + nReadPos, c); }
+    void reserve(size_type n) { vch.reserve(n + nReadPos); }
+    const_reference operator[](size_type pos) const { return vch[pos + nReadPos]; }
+    reference operator[](size_type pos) { return vch[pos + nReadPos]; }
+
+    value_type* data()
+    {
+        return vch.data() + nReadPos;
+    }
+
+    const value_type* data() const
+    {
+        return vch.data() + nReadPos;
+    }
+
+    void clear()
+    {
+        vch.clear();
+        nReadPos = 0;
+    }
+
+    iterator insert(iterator it, const char& x = char()) { return vch.insert(it, x); }
+    void insert(iterator it, size_type n, const char& x) { vch.insert(it, n, x); }
+
+    void insert(iterator it, std::vector<char>::const_iterator first, std::vector<char>::const_iterator last)
+    {
+        assert(last - first >= 0);
+        if (it == vch.begin() + nReadPos && (unsigned int)(last - first) <= nReadPos) {
+            // special case for inserting at the front when there's room
+            nReadPos -= (last - first);
+            memcpy(&vch[nReadPos], &first[0], last - first);
+        } else
+            vch.insert(it, first, last);
+    }
+
+#if !defined(_MSC_VER) || _MSC_VER >= 1300
+    void insert(iterator it, const char* first, const char* last)
+    {
+        assert(last - first >= 0);
+        if (it == vch.begin() + nReadPos && (unsigned int)(last - first) <= nReadPos) {
+            // special case for inserting at the front when there's room
+            nReadPos -= (last - first);
+            memcpy(&vch[nReadPos], &first[0], last - first);
+        } else
+            vch.insert(it, first, last);
+    }
+#endif
+
+    iterator erase(iterator it)
+    {
+        if (it == vch.begin() + nReadPos) {
+            // special case for erasing from the front
+            if (++nReadPos >= vch.size()) {
+                // whenever we reach the end, we take the opportunity to clear the buffer
+                nReadPos = 0;
+                return vch.erase(vch.begin(), vch.end());
+            }
+            return vch.begin() + nReadPos;
+        } else
+            return vch.erase(it);
+    }
+
+    iterator erase(iterator first, iterator last)
+    {
+        if (first == vch.begin() + nReadPos) {
+            // special case for erasing from the front
+            if (last == vch.end()) {
+                nReadPos = 0;
+                return vch.erase(vch.begin(), vch.end());
+            } else {
+                nReadPos = (last - vch.begin());
+                return last;
+            }
+        } else
+            return vch.erase(first, last);
+    }
 
     inline void Compact()
     {
-        vch.erase(vch.begin(), vch.begin() + m_read_pos);
-        m_read_pos = 0;
+        vch.erase(vch.begin(), vch.begin() + nReadPos);
+        nReadPos = 0;
     }
 
-    bool Rewind(std::optional<size_type> n = std::nullopt)
+    bool Rewind(size_type n)
     {
-        // Total rewind if no size is passed
-        if (!n) {
-            m_read_pos = 0;
-            return true;
-        }
         // Rewind by n characters if the buffer hasn't been compacted yet
-        if (*n > m_read_pos)
+        if (n > nReadPos)
             return false;
-        m_read_pos -= *n;
+        nReadPos -= n;
         return true;
     }
-
 
     //
     // Stream subset
     //
-    bool eof() const             { return size() == 0; }
-    int in_avail() const         { return size(); }
+    bool eof() const { return size() == 0; }
+    CDataStream* rdbuf() { return this; }
+    int in_avail() { return size(); }
 
-    void read(std::span<value_type> dst)
+    void SetType(int n) { nType = n; }
+    int GetType() { return nType; }
+    void SetVersion(int n) { nVersion = n; }
+    int GetVersion() { return nVersion; }
+    void ReadVersion() { *this >> nVersion; }
+    void WriteVersion() { *this << nVersion; }
+
+    CDataStream& read(char* pch, size_t nSize)
     {
-        if (dst.size() == 0) return;
-
         // Read from the beginning of the buffer
-        auto next_read_pos{CheckedAdd(m_read_pos, dst.size())};
-        if (!next_read_pos.has_value() || next_read_pos.value() > vch.size()) {
-            throw std::ios_base::failure("DataStream::read(): end of data");
-        }
-        memcpy(dst.data(), &vch[m_read_pos], dst.size());
-        if (next_read_pos.value() == vch.size()) {
-            m_read_pos = 0;
+        unsigned int nReadPosNext = nReadPos + nSize;
+        if (nReadPosNext >= vch.size()) {
+            if (nReadPosNext > vch.size()) {
+                throw std::ios_base::failure("CDataStream::read() : end of data");
+            }
+            memcpy(pch, &vch[nReadPos], nSize);
+            nReadPos = 0;
             vch.clear();
-            return;
+            return (*this);
         }
-        m_read_pos = next_read_pos.value();
+        memcpy(pch, &vch[nReadPos], nSize);
+        nReadPos = nReadPosNext;
+        return (*this);
     }
 
-    void ignore(size_t num_ignore)
+    CDataStream& movePos(size_t nSize){
+        nReadPos = nReadPos + nSize;
+        return (*this);
+    }
+
+    CDataStream& ignore(int nSize)
     {
         // Ignore from the beginning of the buffer
-        auto next_read_pos{CheckedAdd(m_read_pos, num_ignore)};
-        if (!next_read_pos.has_value() || next_read_pos.value() > vch.size()) {
-            throw std::ios_base::failure("DataStream::ignore(): end of data");
+        if (nSize < 0) {
+            throw std::ios_base::failure("CDataStream::ignore(): nSize negative");
         }
-        if (next_read_pos.value() == vch.size()) {
-            m_read_pos = 0;
+        unsigned int nReadPosNext = nReadPos + nSize;
+        if (nReadPosNext >= vch.size()) {
+            if (nReadPosNext > vch.size())
+                throw std::ios_base::failure("CDataStream::ignore() : end of data");
+            nReadPos = 0;
             vch.clear();
-            return;
+            return (*this);
         }
-        m_read_pos = next_read_pos.value();
+        nReadPos = nReadPosNext;
+        return (*this);
     }
 
-    void write(std::span<const value_type> src)
+    CDataStream& write(const char* pch, size_t nSize)
     {
         // Write to the end of the buffer
-        vch.insert(vch.end(), src.begin(), src.end());
+        vch.insert(vch.end(), pch, pch + nSize);
+        return (*this);
     }
 
-    template<typename Stream>
-    void Serialize(Stream& s) const
+    template <typename Stream>
+    void Serialize(Stream& s, int nType, int nVersion) const
     {
         // Special case: stream << stream concatenates like stream += stream
         if (!vch.empty())
-            s.write(MakeByteSpan(vch));
+            s.write((char*)&vch[0], vch.size() * sizeof(vch[0]));
     }
 
-    template<typename T>
-    DataStream& operator<<(const T& obj)
+    template <typename T>
+    unsigned int GetSerializeSize(const T& obj)
     {
-        ::Serialize(*this, obj);
-        return (*this);
+        // Tells the size of the object if serialized to this stream
+        return ::GetSerializeSize(obj, nType, nVersion);
     }
-
-    template<typename T>
-    DataStream& operator>>(T&& obj)
-    {
-        ::Unserialize(*this, obj);
-        return (*this);
-    }
-
-    /**
-     * XOR the contents of this stream with a certain key.
-     *
-     * @param[in] key    The key used to XOR the data in this stream.
-     */
-    void Xor(const std::vector<unsigned char>& key)
-    {
-        util::Xor(MakeWritableByteSpan(*this), MakeByteSpan(key));
-    }
-};
-
-class CDataStream : public DataStream
-{
-private:
-    int nType;
-    int nVersion;
-
-public:
-    explicit CDataStream(int nTypeIn, int nVersionIn)
-        : nType{nTypeIn},
-          nVersion{nVersionIn} {}
-
-    explicit CDataStream(Span<const uint8_t> sp, int type, int version) : CDataStream{AsBytes(sp), type, version} {}
-    explicit CDataStream(Span<const value_type> sp, int nTypeIn, int nVersionIn)
-        : DataStream{sp},
-          nType{nTypeIn},
-          nVersion{nVersionIn} {}
-
-    template <typename... Args>
-    CDataStream(int nTypeIn, int nVersionIn, Args&&... args)
-        : nType{nTypeIn},
-          nVersion{nVersionIn}
-    {
-        ::SerializeMany(*this, std::forward<Args>(args)...);
-    }
-
-    int GetType() const          { return nType; }
-    void SetVersion(int n)       { nVersion = n; }
-    int GetVersion() const       { return nVersion; }
 
     template <typename T>
     CDataStream& operator<<(const T& obj)
     {
-        ::Serialize(*this, obj);
-        return *this;
+        // Serialize to this stream
+        ::Serialize(*this, obj, nType, nVersion);
+        return (*this);
     }
 
     template <typename T>
-    CDataStream& operator>>(T&& obj)
+    CDataStream& operator>>(T& obj)
     {
-        ::Unserialize(*this, obj);
-        return *this;
+        // Unserialize from this stream
+        ::Unserialize(*this, obj, nType, nVersion);
+        return (*this);
     }
-};
 
-// Require empty scratch streams on entry and reset them on exit.
-class ScopedDataStreamUsage
-{
-    DataStream& m_stream;
-
-public:
-    explicit ScopedDataStreamUsage(DataStream& stream) : m_stream{stream} { assert(m_stream.empty()); }
-
-    ScopedDataStreamUsage(const ScopedDataStreamUsage&) = delete;
-    ScopedDataStreamUsage& operator=(const ScopedDataStreamUsage&) = delete;
-
-    ~ScopedDataStreamUsage() { m_stream.clear(); }
-};
-
-template <typename IStream>
-class BitStreamReader
-{
-private:
-    IStream& m_istream;
-
-    /// Buffered byte read in from the input stream. A new byte is read into the
-    /// buffer when m_offset reaches 8.
-    uint8_t m_buffer{0};
-
-    /// Number of high order bits in m_buffer already returned by previous
-    /// Read() calls. The next bit to be returned is at this offset from the
-    /// most significant bit position.
-    int m_offset{8};
-
-public:
-    explicit BitStreamReader(IStream& istream) : m_istream(istream) {}
-
-    /** Read the specified number of bits from the stream. The data is returned
-     * in the nbits least significant bits of a 64-bit uint.
-     */
-    uint64_t Read(int nbits) {
-        if (nbits < 0 || nbits > 64) {
-            throw std::out_of_range("nbits must be between 0 and 64");
-        }
-
-        uint64_t data = 0;
-        while (nbits > 0) {
-            if (m_offset == 8) {
-                m_istream >> m_buffer;
-                m_offset = 0;
-            }
-
-            int bits = std::min(8 - m_offset, nbits);
-            data <<= bits;
-            data |= static_cast<uint8_t>(m_buffer << m_offset) >> (8 - bits);
-            m_offset += bits;
-            nbits -= bits;
-        }
-        return data;
-    }
-};
-
-template <typename OStream>
-class BitStreamWriter
-{
-private:
-    OStream& m_ostream;
-
-    /// Buffered byte waiting to be written to the output stream. The byte is
-    /// written buffer when m_offset reaches 8 or Flush() is called.
-    uint8_t m_buffer{0};
-
-    /// Number of high order bits in m_buffer already written by previous
-    /// Write() calls and not yet flushed to the stream. The next bit to be
-    /// written to is at this offset from the most significant bit position.
-    int m_offset{0};
-
-public:
-    explicit BitStreamWriter(OStream& ostream) : m_ostream(ostream) {}
-
-    ~BitStreamWriter()
+    void GetAndClear(CSerializeData& data)
     {
-        Flush();
-    }
-
-    /** Write the nbits least significant bits of a 64-bit int to the output
-     * stream. Data is buffered until it completes an octet.
-     */
-    void Write(uint64_t data, int nbits) {
-        if (nbits < 0 || nbits > 64) {
-            throw std::out_of_range("nbits must be between 0 and 64");
-        }
-
-        while (nbits > 0) {
-            int bits = std::min(8 - m_offset, nbits);
-            m_buffer |= (data << (64 - nbits)) >> (64 - 8 + m_offset);
-            m_offset += bits;
-            nbits -= bits;
-
-            if (m_offset == 8) {
-                Flush();
-            }
-        }
-    }
-
-    /** Flush any unwritten bits to the output stream, padding with 0's to the
-     * next byte boundary.
-     */
-    void Flush() {
-        if (m_offset == 0) {
-            return;
-        }
-
-        m_ostream << m_buffer;
-        m_buffer = 0;
-        m_offset = 0;
+        data.insert(data.end(), begin(), end());
+        clear();
     }
 };
 
@@ -514,100 +315,127 @@ public:
  * If you're returning the file pointer, return file.release().
  * If you need to close the file early, use file.fclose() instead of fclose(file).
  */
-class AutoFile
+class CAutoFile
 {
-protected:
-    std::FILE* m_file;
-    const std::vector<std::byte> m_xor;
+private:
+    // Disallow copies
+    CAutoFile(const CAutoFile&);
+    CAutoFile& operator=(const CAutoFile&);
+
+    int nType;
+    int nVersion;
+
+    FILE* file;
 
 public:
-    explicit AutoFile(std::FILE* file, std::vector<std::byte> data_xor={}) : m_file{file}, m_xor{std::move(data_xor)} {}
-
-    ~AutoFile() { fclose(); }
-
-    // Disallow copies
-    AutoFile(const AutoFile&) = delete;
-    AutoFile& operator=(const AutoFile&) = delete;
-
-    bool feof() const { return std::feof(m_file); }
-
-    int fclose()
+    CAutoFile(FILE* filenew, int nTypeIn, int nVersionIn)
     {
-        if (auto rel{release()}) return std::fclose(rel);
-        return 0;
+        file = filenew;
+        nType = nTypeIn;
+        nVersion = nVersionIn;
+    }
+
+    ~CAutoFile()
+    {
+        fclose();
+    }
+
+    void fclose()
+    {
+        if (file) {
+            ::fclose(file);
+            file = NULL;
+        }
     }
 
     /** Get wrapped FILE* with transfer of ownership.
-     * @note This will invalidate the AutoFile object, and makes it the responsibility of the caller
+     * @note This will invalidate the CAutoFile object, and makes it the responsibility of the caller
      * of this function to clean up the returned FILE*.
      */
-    std::FILE* release()
+    FILE* release()
     {
-        std::FILE* ret{m_file};
-        m_file = nullptr;
+        FILE* ret = file;
+        file = NULL;
         return ret;
     }
 
     /** Get wrapped FILE* without transfer of ownership.
      * @note Ownership of the FILE* will remain with this class. Use this only if the scope of the
-     * AutoFile outlives use of the passed pointer.
+     * CAutoFile outlives use of the passed pointer.
      */
-    std::FILE* Get() const { return m_file; }
+    FILE* Get() const { return file; }
 
-    /** Return true if the wrapped FILE* is nullptr, false otherwise.
+    /** Return true if the wrapped FILE* is NULL, false otherwise.
      */
-    bool IsNull() const { return m_file == nullptr; }
-
-    /** Implementation detail, only used internally. */
-    std::size_t detail_fread(std::span<std::byte> dst);
-
-    /** Wrapper around fseek(). Will throw if seeking is not possible. */
-    void seek(int64_t offset, int origin);
+    bool IsNull() const { return (file == NULL); }
 
     //
     // Stream subset
     //
-    void read(std::span<std::byte> dst);
-    void ignore(size_t nSize);
-    void write(std::span<const std::byte> src);
+    void SetType(int n) { nType = n; }
+    int GetType() { return nType; }
+    void SetVersion(int n) { nVersion = n; }
+    int GetVersion() { return nVersion; }
+    void ReadVersion() { *this >> nVersion; }
+    void WriteVersion() { *this << nVersion; }
 
-    template <typename T>
-    AutoFile& operator<<(const T& obj)
+    CAutoFile& read(char* pch, size_t nSize)
     {
-        ::Serialize(*this, obj);
-        return *this;
-    }
-
-    template <typename T>
-    AutoFile& operator>>(T&& obj)
-    {
-        ::Unserialize(*this, obj);
-        return *this;
-    }
-};
-
-class CAutoFile : public AutoFile
-{
-private:
-    const int nType;
-    const int nVersion;
-
-public:
-    explicit CAutoFile(std::FILE* file, int type, int version, std::vector<std::byte> data_xor = {}) : AutoFile{file, std::move(data_xor)}, nType{type}, nVersion{version} {}
-    int GetType() const          { return nType; }
-    int GetVersion() const       { return nVersion; }
-
-    template<typename T>
-    CAutoFile& operator<<(const T& obj)
-    {
-        ::Serialize(*this, obj);
+        if (!file)
+            throw std::ios_base::failure("CAutoFile::read : file handle is NULL");
+        if (fread(pch, 1, nSize, file) != nSize)
+            throw std::ios_base::failure(feof(file) ? "CAutoFile::read : end of file" : "CAutoFile::read : fread failed");
         return (*this);
     }
 
-    template<typename T>
-    CAutoFile& operator>>(T&& obj)
+    CAutoFile& ignore(size_t nSize)
     {
-        ::Unserialize(*this, obj);
+        if (!file)
+            throw std::ios_base::failure("CAutoFile::ignore: file handle is NULL");
+        unsigned char data[4096];
+        while (nSize > 0) {
+            size_t nNow = std::min<size_t>(nSize, sizeof(data));
+            if (fread(data, 1, nNow, file) != nNow)
+                throw std::ios_base::failure(feof(file) ? "CAutoFile::ignore: end of file" : "CAutoFile::read: fread failed");
+            nSize -= nNow;
+        }
+        return (*this);
+    }
+
+
+    CAutoFile& write(const char* pch, size_t nSize)
+    {
+        if (!file)
+            throw std::ios_base::failure("CAutoFile::write : file handle is NULL");
+        if (fwrite(pch, 1, nSize, file) != nSize)
+            throw std::ios_base::failure("CAutoFile::write : write failed");
+        return (*this);
+    }
+
+    template <typename T>
+    unsigned int GetSerializeSize(const T& obj)
+    {
+        // Tells the size of the object if serialized to this stream
+        return ::GetSerializeSize(obj, nType, nVersion);
+    }
+
+    template <typename T>
+    CAutoFile& operator<<(const T& obj)
+    {
+        // Serialize to this stream
+        if (!file)
+            throw std::ios_base::failure("CAutoFile::operator<< : file handle is NULL");
+        ::Serialize(*this, obj, nType, nVersion);
+        return (*this);
+    }
+
+    template <typename T>
+    CAutoFile& operator>>(T& obj)
+    {
+        // Unserialize from this stream
+        if (!file)
+            throw std::ios_base::failure("CAutoFile::operator>> : file handle is NULL");
+        ::Unserialize(*this, obj, nType, nVersion);
         return (*this);
     }
 };
@@ -621,62 +449,46 @@ public:
 class CBufferedFile
 {
 private:
-    const int nType;
-    const int nVersion;
+    // Disallow copies
+    CBufferedFile(const CBufferedFile&);
+    CBufferedFile& operator=(const CBufferedFile&);
 
-    FILE *src;            //!< source file
-    uint64_t nSrcPos{0};  //!< how many bytes have been read from source
-    uint64_t m_read_pos{0}; //!< how many bytes have been read from this
-    uint64_t nReadLimit;  //!< up to which position we're allowed to read
-    uint64_t nRewind;     //!< how many bytes we guarantee to rewind
-    std::vector<std::byte> vchBuf; //!< the buffer
+    int nType;
+    int nVersion;
 
-    //! read data from the source to fill the buffer
-    bool Fill() {
+    FILE* src;                // source file
+    uint64_t nSrcPos;         // how many bytes have been read from source
+    uint64_t nReadPos;        // how many bytes have been read from this
+    uint64_t nReadLimit;      // up to which position we're allowed to read
+    uint64_t nRewind;         // how many bytes we guarantee to rewind
+    std::vector<char> vchBuf; // the buffer
+
+protected:
+    // read data from the source to fill the buffer
+    bool Fill()
+    {
         unsigned int pos = nSrcPos % vchBuf.size();
         unsigned int readNow = vchBuf.size() - pos;
-        unsigned int nAvail = vchBuf.size() - (nSrcPos - m_read_pos) - nRewind;
+        unsigned int nAvail = vchBuf.size() - (nSrcPos - nReadPos) - nRewind;
         if (nAvail < readNow)
             readNow = nAvail;
         if (readNow == 0)
             return false;
-        size_t nBytes = fread((void*)&vchBuf[pos], 1, readNow, src);
-        if (nBytes == 0) {
-            throw std::ios_base::failure(feof(src) ? "CBufferedFile::Fill: end of file" : "CBufferedFile::Fill: fread failed");
+        size_t read = fread((void*)&vchBuf[pos], 1, readNow, src);
+        if (read == 0) {
+            throw std::ios_base::failure(feof(src) ? "CBufferedFile::Fill : end of file" : "CBufferedFile::Fill : fread failed");
+        } else {
+            nSrcPos += read;
+            return true;
         }
-        nSrcPos += nBytes;
-        return true;
-    }
-
-    //! Advance the stream's read pointer (m_read_pos) by up to 'length' bytes,
-    //! filling the buffer from the file so that at least one byte is available.
-    //! Return a pointer to the available buffer data and the number of bytes
-    //! (which may be less than the requested length) that may be accessed
-    //! beginning at that pointer.
-    std::pair<std::byte*, size_t> AdvanceStream(size_t length)
-    {
-        assert(m_read_pos <= nSrcPos);
-        if (m_read_pos + length > nReadLimit) {
-            throw std::ios_base::failure("Attempt to position past buffer limit");
-        }
-        // If there are no bytes available, read from the file.
-        if (m_read_pos == nSrcPos && length > 0) Fill();
-
-        size_t buffer_offset{static_cast<size_t>(m_read_pos % vchBuf.size())};
-        size_t buffer_available{static_cast<size_t>(vchBuf.size() - buffer_offset)};
-        size_t bytes_until_source_pos{static_cast<size_t>(nSrcPos - m_read_pos)};
-        size_t advance{std::min({length, buffer_available, bytes_until_source_pos})};
-        m_read_pos += advance;
-        return std::make_pair(&vchBuf[buffer_offset], advance);
     }
 
 public:
-    CBufferedFile(FILE* fileIn, uint64_t nBufSize, uint64_t nRewindIn, int nTypeIn, int nVersionIn)
-        : nType(nTypeIn), nVersion(nVersionIn), nReadLimit(std::numeric_limits<uint64_t>::max()), nRewind(nRewindIn), vchBuf(nBufSize, std::byte{0})
+    CBufferedFile(FILE* fileIn, uint64_t nBufSize, uint64_t nRewindIn, int nTypeIn, int nVersionIn) : nSrcPos(0), nReadPos(0), nReadLimit((uint64_t)(-1)), nRewind(nRewindIn), vchBuf(nBufSize, 0)
     {
-        if (nRewindIn >= nBufSize)
-            throw std::ios_base::failure("Rewind limit must be less than buffer size");
         src = fileIn;
+        nType = nTypeIn;
+        nVersion = nVersionIn;
     }
 
     ~CBufferedFile()
@@ -684,101 +496,105 @@ public:
         fclose();
     }
 
-    // Disallow copies
-    CBufferedFile(const CBufferedFile&) = delete;
-    CBufferedFile& operator=(const CBufferedFile&) = delete;
-
-    int GetVersion() const { return nVersion; }
-    int GetType() const { return nType; }
-
     void fclose()
     {
         if (src) {
             ::fclose(src);
-            src = nullptr;
+            src = NULL;
         }
     }
 
-    //! check whether we're at the end of the source file
-    bool eof() const {
-        return m_read_pos == nSrcPos && feof(src);
-    }
-
-    //! read a number of bytes
-    void read(std::span<std::byte> dst)
+    // check whether we're at the end of the source file
+    bool eof() const
     {
-        while (dst.size() > 0) {
-            auto [buffer_pointer, length]{AdvanceStream(dst.size())};
-            memcpy(dst.data(), buffer_pointer, length);
-            dst = dst.subspan(length);
-        }
+        return nReadPos == nSrcPos && feof(src);
     }
 
-    //! Move the read position ahead in the stream to the given position.
-    //! Use SetPos() to back up in the stream, not SkipTo().
-    void SkipTo(const uint64_t file_pos)
+    // read a number of bytes
+    CBufferedFile& read(char* pch, size_t nSize)
     {
-        assert(file_pos >= m_read_pos);
-        while (m_read_pos < file_pos) AdvanceStream(file_pos - m_read_pos);
+        if (nSize + nReadPos > nReadLimit)
+            throw std::ios_base::failure("Read attempted past buffer limit");
+        if (nSize + nRewind > vchBuf.size())
+            throw std::ios_base::failure("Read larger than buffer size");
+        while (nSize > 0) {
+            if (nReadPos == nSrcPos)
+                Fill();
+            unsigned int pos = nReadPos % vchBuf.size();
+            size_t nNow = nSize;
+            if (nNow + pos > vchBuf.size())
+                nNow = vchBuf.size() - pos;
+            if (nNow + nReadPos > nSrcPos)
+                nNow = nSrcPos - nReadPos;
+            memcpy(pch, &vchBuf[pos], nNow);
+            nReadPos += nNow;
+            pch += nNow;
+            nSize -= nNow;
+        }
+        return (*this);
     }
 
-    //! return the current reading position
-    uint64_t GetPos() const {
-        return m_read_pos;
+    // return the current reading position
+    uint64_t GetPos()
+    {
+        return nReadPos;
     }
 
-    //! rewind to a given reading position
-    bool SetPos(uint64_t nPos) {
-        size_t bufsize = vchBuf.size();
-        if (nPos + bufsize < nSrcPos) {
-            // rewinding too far, rewind as far as possible
-            m_read_pos = nSrcPos - bufsize;
+    // rewind to a given reading position
+    bool SetPos(uint64_t nPos)
+    {
+        nReadPos = nPos;
+        if (nReadPos + nRewind < nSrcPos) {
+            nReadPos = nSrcPos - nRewind;
             return false;
-        }
-        if (nPos > nSrcPos) {
-            // can't go this far forward, go as far as possible
-            m_read_pos = nSrcPos;
+        } else if (nReadPos > nSrcPos) {
+            nReadPos = nSrcPos;
             return false;
+        } else {
+            return true;
         }
-        m_read_pos = nPos;
+    }
+
+    bool Seek(uint64_t nPos)
+    {
+        long nLongPos = nPos;
+        if (nPos != (uint64_t)nLongPos)
+            return false;
+        if (fseek(src, nLongPos, SEEK_SET))
+            return false;
+        nLongPos = ftell(src);
+        nSrcPos = nLongPos;
+        nReadPos = nLongPos;
         return true;
     }
 
-    //! prevent reading beyond a certain position
-    //! no argument removes the limit
-    bool SetLimit(uint64_t nPos = std::numeric_limits<uint64_t>::max()) {
-        if (nPos < m_read_pos)
+    // prevent reading beyond a certain position
+    // no argument removes the limit
+    bool SetLimit(uint64_t nPos = (uint64_t)(-1))
+    {
+        if (nPos < nReadPos)
             return false;
         nReadLimit = nPos;
         return true;
     }
 
-    template<typename T>
-    CBufferedFile& operator>>(T&& obj) {
-        ::Unserialize(*this, obj);
+    template <typename T>
+    CBufferedFile& operator>>(T& obj)
+    {
+        // Unserialize from this stream
+        ::Unserialize(*this, obj, nType, nVersion);
         return (*this);
     }
 
-    //! search for a given byte in the stream, and remain positioned on it
-    void FindByte(std::byte byte)
+    // search for a given byte in the stream, and remain positioned on it
+    void FindByte(char ch)
     {
-        // For best performance, avoid mod operation within the loop.
-        size_t buf_offset{size_t(m_read_pos % uint64_t(vchBuf.size()))};
         while (true) {
-            if (m_read_pos == nSrcPos) {
-                // No more bytes available; read from the file into the buffer,
-                // setting nSrcPos to one beyond the end of the new data.
-                // Throws exception if end-of-file reached.
+            if (nReadPos == nSrcPos)
                 Fill();
-            }
-            const size_t len{std::min<size_t>(vchBuf.size() - buf_offset, nSrcPos - m_read_pos)};
-            const auto it_start{vchBuf.begin() + buf_offset};
-            const auto it_find{std::find(it_start, it_start + len, byte)};
-            const size_t inc{size_t(std::distance(it_start, it_find))};
-            m_read_pos += inc;
-            if (inc < len) break;
-            buf_offset += inc;
-            if (buf_offset >= vchBuf.size()) buf_offset = 0;
+            if (vchBuf[nReadPos % vchBuf.size()] == ch)
+                break;
+            nReadPos++;
         }
     }
 };

@@ -5,24 +5,29 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SCHILLINGCOIN_QT_TRANSACTIONRECORD_H
-#define SCHILLINGCOIN_QT_TRANSACTIONRECORD_H
+#ifndef BITCOIN_QT_TRANSACTIONRECORD_H
+#define BITCOIN_QT_TRANSACTIONRECORD_H
 
-#include <consensus/amount.h>
-#include <interfaces/wallet.h>
-#include <primitives/transaction_identifier.h>
-#include <script/script.h>
-#include <uint256.h>
+#include "amount.h"
+#include "optional.h"
+#include "uint256.h"
 
+#include <vector>
 #include <QString>
 
-#include <string>
-#include <vector>
+class CWallet;
+class CWalletTx;
 
 /** UI model for transaction status. The transaction status is the part of a transaction that will change over time.
  */
-struct TransactionStatus
+class TransactionStatus
 {
+public:
+    TransactionStatus() : countsForBalance(false), sortKey(""),
+                          matures_in(0), status(Offline), depth(0), open_for(0), cur_num_blocks(-1)
+    {
+    }
+
     enum Status {
         Confirmed, /**< Have 6 or more confirmations (normal tx) or fully mature (mined tx) **/
         /// Normal (sent/received) transactions
@@ -32,7 +37,6 @@ struct TransactionStatus
         Unconfirmed,    /**< Not yet mined into a block **/
         Confirming,     /**< Confirmed, but waiting for the recommended number of confirmations **/
         Conflicted,     /**< Conflicts with other transaction or mempool **/
-        Abandoned,      /**< Abandoned from the wallet **/
         /// Generated (mined) transactions
         Immature,       /**< Mined but waiting for maturity */
         MaturesWarning, /**< Transaction will likely not mature because no nodes have confirmed */
@@ -40,28 +44,26 @@ struct TransactionStatus
     };
 
     /// Transaction counts towards available balance
-    bool countsForBalance{false};
+    bool countsForBalance;
     /// Sorting key based on status
     std::string sortKey;
 
     /** @name Generated (mined) transactions
        @{*/
-    int matures_in{0};
+    int matures_in;
     /**@}*/
 
     /** @name Reported status
        @{*/
-    Status status{Unconfirmed};
-    qint64 depth{0};
-    qint64 open_for{0}; /**< Timestamp if status==OpenUntilDate, otherwise number
-                         of additional blocks that need to be mined before
-                         finalization */
+    Status status;
+    qint64 depth;
+    qint64 open_for; /**< Timestamp if status==OpenUntilDate, otherwise number
+                      of additional blocks that need to be mined before
+                      finalization */
     /**@}*/
 
-    /** Current block hash (to know whether cached status is still valid) */
-    uint256 m_cur_block_hash{};
-
-    bool needsUpdate{false};
+    /** Current number of blocks (to know whether cached status is still valid) */
+    int cur_num_blocks;
 };
 
 /** UI model for a transaction. A core transaction can be represented by multiple UI transactions if it has
@@ -96,35 +98,35 @@ public:
     };
 
     /** Number of confirmation recommended for accepting a transaction */
-    static constexpr int RecommendedNumConfirmations{6};
+    static const int RecommendedNumConfirmations = 6;
 
-    explicit TransactionRecord(unsigned int size) : hash(), time(0), type(Other), address(""), debit(0), credit(0), size(size), idx(0)
+    TransactionRecord(unsigned int size) : hash(), time(0), type(Other), address(""), debit(0), credit(0), size(size), idx(0)
     {
     }
 
-    TransactionRecord(Txid hash, qint64 time, unsigned int size) : hash(hash), time(time), type(Other), address(""), debit(0),
+    TransactionRecord(uint256 hash, qint64 time, unsigned int size) : hash(hash), time(time), type(Other), address(""), debit(0),
                                                    credit(0), size(size), idx(0)
     {
     }
 
-    TransactionRecord(Txid hash, qint64 time, unsigned int size, Type type, const std::string& address, const CAmount& debit, const CAmount& credit) : hash(hash), time(time), type(type), address(address), debit(debit), credit(credit),
+    TransactionRecord(uint256 hash, qint64 time, unsigned int size, Type type, const std::string& address, const CAmount& debit, const CAmount& credit) : hash(hash), time(time), type(type), address(address), debit(debit), credit(credit),
                                                                                                                                        size(size), idx(0)
     {
     }
 
-    /** Decompose wallet transaction snapshot to model transaction records.
+    /** Decompose CWallet transaction to model transaction records.
      */
-    static bool showTransaction();
-    static std::vector<TransactionRecord> decomposeTransaction(const interfaces::WalletTx& wtx);
+    static std::vector<TransactionRecord> decomposeTransaction(const CWallet* wallet, const CWalletTx& wtx);
 
     /// Helpers
-    static void loadHotOrColdStakeOrContract(const interfaces::WalletTx& wtx,
+    static bool ExtractAddress(const CScript& scriptPubKey, bool fColdStake, std::string& addressStr);
+    static void loadHotOrColdStakeOrContract(const CWallet* wallet, const CWalletTx& wtx,
                                             TransactionRecord& record, bool isContract = false);
-    static void loadUnlockColdStake(const interfaces::WalletTx& wtx, TransactionRecord& record);
+    static void loadUnlockColdStake(const CWallet* wallet, const CWalletTx& wtx, TransactionRecord& record);
 
     /** @name Immutable transaction attributes
       @{*/
-    Txid hash;
+    uint256 hash;
     qint64 time;
     Type type;
     std::string address;
@@ -150,11 +152,11 @@ public:
 
     /** Update status from core wallet tx.
      */
-    void updateStatus(const interfaces::WalletTxStatus& wtx, const uint256& block_hash, int numBlocks, int64_t block_time);
+    void updateStatus(const CWalletTx& wtx);
 
     /** Return whether a status update is needed.
      */
-    bool statusUpdateNeeded(const uint256& block_hash) const;
+    bool statusUpdateNeeded();
 
     /** Return transaction status
      */
@@ -178,4 +180,4 @@ public:
 
 };
 
-#endif // SCHILLINGCOIN_QT_TRANSACTIONRECORD_H
+#endif // BITCOIN_QT_TRANSACTIONRECORD_H

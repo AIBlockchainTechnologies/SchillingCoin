@@ -13,10 +13,6 @@
 #include "serialize.h"
 #include "uint256.h"
 
-#include <cstddef>
-#include <list>
-#include <type_traits>
-
 /** Nodes collect new transactions into a block, hash them into a hash tree,
  * and scan through nonce values to make the block's hash satisfy proof-of-work
  * requirements.  When they solve the proof-of-work, they broadcast the block
@@ -42,19 +38,21 @@ public:
         SetNull();
     }
 
-    SERIALIZE_METHODS(CBlockHeader, obj)
-    {
-        READWRITE(
-            obj.nVersion,
-            obj.hashPrevBlock,
-            obj.hashMerkleRoot,
-            obj.nTime,
-            obj.nBits,
-            obj.nNonce);
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion) {
+        READWRITE(this->nVersion);
+        nVersion = this->nVersion;
+        READWRITE(hashPrevBlock);
+        READWRITE(hashMerkleRoot);
+        READWRITE(nTime);
+        READWRITE(nBits);
+        READWRITE(nNonce);
 
         //zerocoin active, header changes to include accumulator checksum
-        if (obj.nVersion == 4)
-            READWRITE(obj.nAccumulatorCheckpoint);
+        if (nVersion == 4)
+            READWRITE(nAccumulatorCheckpoint);
     }
 
     void SetNull()
@@ -81,192 +79,47 @@ public:
     }
 };
 
-class CompressedHeaderBitField
-{
-    std::byte bit_field{0};
-
-public:
-    enum class Flag : std::underlying_type_t<std::byte> {
-        VERSION_BIT_0 = (1 << 0),
-        VERSION_BIT_1 = (1 << 1),
-        VERSION_BIT_2 = (1 << 2),
-        PREV_BLOCK_HASH = (1 << 3),
-        TIMESTAMP = (1 << 4),
-        NBITS = (1 << 5),
-    };
-
-    bool IsCompressed(Flag flag) const
-    {
-        return (bit_field & ToByte(flag)) == ToByte(0);
-    }
-
-    void MarkAsUncompressed(Flag flag)
-    {
-        bit_field |= ToByte(flag);
-    }
-
-    void MarkAsCompressed(Flag flag)
-    {
-        bit_field &= ~ToByte(flag);
-    }
-
-    bool IsVersionCompressed() const
-    {
-        return GetVersionOffset() != 0;
-    }
-
-    void SetVersionOffset(uint8_t version)
-    {
-        bit_field &= ~VERSION_BIT_MASK;
-        bit_field |= ToByte(version) & VERSION_BIT_MASK;
-    }
-
-    uint8_t GetVersionOffset() const
-    {
-        return ToUint8(bit_field & VERSION_BIT_MASK);
-    }
-
-    template <typename Stream>
-    void Serialize(Stream& stream) const
-    {
-        ::Serialize(stream, ToUint8(bit_field));
-    }
-
-    template <typename Stream>
-    void Unserialize(Stream& stream)
-    {
-        uint8_t new_bit_field_value;
-        ::Unserialize(stream, new_bit_field_value);
-        bit_field = ToByte(new_bit_field_value);
-    }
-
-private:
-    static constexpr uint8_t ToUint8(const std::byte value)
-    {
-        return std::to_integer<uint8_t>(value);
-    }
-
-    static constexpr std::byte ToByte(const uint8_t value)
-    {
-        return std::byte{value};
-    }
-
-    static constexpr std::byte ToByte(const Flag flag)
-    {
-        return static_cast<std::byte>(flag);
-    }
-
-    static constexpr std::byte VERSION_BIT_MASK =
-        static_cast<std::byte>(Flag::VERSION_BIT_0) |
-        static_cast<std::byte>(Flag::VERSION_BIT_1) |
-        static_cast<std::byte>(Flag::VERSION_BIT_2);
-};
-
-struct CompressibleBlockHeader : CBlockHeader
-{
-    CompressedHeaderBitField bit_field;
-    int16_t time_offset{0};
-
-    CompressibleBlockHeader() = default;
-
-    explicit CompressibleBlockHeader(CBlockHeader&& block_header)
-    {
-        static_assert(
-            std::is_trivially_copyable_v<CBlockHeader>,
-            "CBlockHeader must remain trivially copyable");
-        *static_cast<CBlockHeader*>(this) = block_header;
-
-        bit_field.SetVersionOffset(0);
-        bit_field.MarkAsUncompressed(
-            CompressedHeaderBitField::Flag::PREV_BLOCK_HASH);
-        bit_field.MarkAsUncompressed(
-            CompressedHeaderBitField::Flag::TIMESTAMP);
-        bit_field.MarkAsUncompressed(
-            CompressedHeaderBitField::Flag::NBITS);
-    }
-
-    SERIALIZE_METHODS(CompressibleBlockHeader, obj)
-    {
-        READWRITE(obj.bit_field);
-
-        if (!obj.bit_field.IsVersionCompressed()) {
-            READWRITE(obj.nVersion);
-        }
-
-        if (!obj.bit_field.IsCompressed(
-                CompressedHeaderBitField::Flag::PREV_BLOCK_HASH)) {
-            READWRITE(obj.hashPrevBlock);
-        }
-
-        READWRITE(obj.hashMerkleRoot);
-
-        if (!obj.bit_field.IsCompressed(
-                CompressedHeaderBitField::Flag::TIMESTAMP)) {
-            READWRITE(obj.nTime);
-        } else {
-            READWRITE(obj.time_offset);
-        }
-
-        if (!obj.bit_field.IsCompressed(
-                CompressedHeaderBitField::Flag::NBITS)) {
-            READWRITE(obj.nBits);
-        }
-
-        READWRITE(obj.nNonce);
-
-        if (obj.nVersion == 4) {
-            READWRITE(obj.nAccumulatorCheckpoint);
-        }
-    }
-
-    void Compress(
-        const std::vector<CompressibleBlockHeader>& previous_blocks,
-        std::list<int32_t>& last_unique_versions);
-
-    void Uncompress(
-        const std::vector<CBlockHeader>& previous_blocks,
-        std::list<int32_t>& last_unique_versions);
-};
-
 class CBlock : public CBlockHeader
 {
 public:
-    // Network and disk.
-    std::vector<CTransactionRef> vtx;
+    // network and disk
+    std::vector<CTransaction> vtx;
 
     // Block signature, signed by the owner of the staking output for PoS blocks.
     std::vector<unsigned char> vchBlockSig;
 
-    // Memory only.
+    // memory only
     mutable CScript payee;
-    mutable bool fChecked{false};
+    mutable bool fChecked;
 
     CBlock()
     {
         SetNull();
     }
 
-    CBlock(const CBlockHeader& header)
+    CBlock(const CBlockHeader &header)
     {
         SetNull();
-        *static_cast<CBlockHeader*>(this) = header;
+        *((CBlockHeader*)this) = header;
     }
 
-    SERIALIZE_METHODS(CBlock, obj)
-    {
-        READWRITE(AsBase<CBlockHeader>(obj), TX_WITH_WITNESS(obj.vtx));
-        if (obj.vtx.size() > 1 && obj.vtx[1]->IsCoinStake()) {
-            READWRITE(obj.vchBlockSig);
-        }
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion) {
+        READWRITE(*(CBlockHeader*)this);
+        READWRITE(vtx);
+        if (vtx.size() > 1 && vtx[1].IsCoinStake())
+            READWRITE(vchBlockSig);
     }
 
     void SetNull()
     {
         CBlockHeader::SetNull();
         vtx.clear();
-        vchBlockSig.clear();
-        payee = CScript();
         fChecked = false;
+        payee = CScript();
+        vchBlockSig.clear();
     }
 
     CBlockHeader GetBlockHeader() const
@@ -278,17 +131,14 @@ public:
         block.nTime          = nTime;
         block.nBits          = nBits;
         block.nNonce         = nNonce;
-
-        if (nVersion == 4) {
+        if (nVersion == 4)
             block.nAccumulatorCheckpoint = nAccumulatorCheckpoint;
-        }
-
         return block;
     }
 
     bool IsProofOfStake() const
     {
-        return vtx.size() > 1 && vtx[1]->IsCoinStake();
+        return (vtx.size() > 1 && vtx[1].IsCoinStake());
     }
 
     bool IsProofOfWork() const
@@ -300,9 +150,7 @@ public:
 
     std::pair<COutPoint, unsigned int> GetProofOfStake() const
     {
-        return IsProofOfStake()
-            ? std::make_pair(vtx[1]->vin[0].prevout, nTime)
-            : std::make_pair(COutPoint(), static_cast<unsigned int>(0));
+        return IsProofOfStake() ? std::make_pair(vtx[1].vin[0].prevout, nTime) : std::make_pair(COutPoint(), (unsigned int)0);
     }
 
     std::string ToString() const;
@@ -324,14 +172,13 @@ struct CBlockLocator
         vHave = vHaveIn;
     }
 
-    SERIALIZE_METHODS(CBlockLocator, obj)
-    {
-        int nVersion = s.GetVersion();
+    ADD_SERIALIZE_METHODS;
 
-        if (!(s.GetType() & SER_GETHASH))
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion) {
+        if (!(nType & SER_GETHASH))
             READWRITE(nVersion);
-
-        READWRITE(obj.vHave);
+        READWRITE(vHave);
     }
 
     void SetNull()
@@ -339,7 +186,7 @@ struct CBlockLocator
         vHave.clear();
     }
 
-    bool IsNull() const
+    bool IsNull()
     {
         return vHave.empty();
     }

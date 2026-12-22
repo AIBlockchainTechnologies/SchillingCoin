@@ -5,30 +5,32 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include "bantablemodel.h"
-#include "chainparams.h"
 #include "clientmodel.h"
-#include "clientversion.h"
+
+#include "bantablemodel.h"
 #include "guiconstants.h"
-#include "guiinterface.h"
 #include "guiutil.h"
-#include "interfaces/node.h"
+#include "peertablemodel.h"
+
+#include "chainparams.h"
+#include "checkpoints.h"
+#include "clientversion.h"
+#include "main.h"
+#include "masternode-sync.h"
+#include "masternodeman.h"
 #include "net.h"
-#include "net_processing.h"
 #include "netaddress.h"
 #include "netbase.h"
-#include "node/blockstorage.h"
-#include "peertablemodel.h"
+#include "guiinterface.h"
 #include "util.h"
 #include "util/system.h"
-#include "validation.h"
 
 #include <stdint.h>
 
 #include <QDateTime>
 #include <QDebug>
-#include <QMetaObject>
 #include <QTimer>
+#include <QMetaObject>
 
 #include <boost/signals2/connection.hpp>
 
@@ -44,9 +46,8 @@ static boost::signals2::connection g_connBannedListChanged;
 static boost::signals2::connection g_connNotifyBlockTip;
 static boost::signals2::connection g_connNotifyAdditionalDataSyncProgressChanged;
 
-ClientModel::ClientModel(interfaces::Node& node, OptionsModel* optionsModel, QObject* parent) :
+ClientModel::ClientModel(OptionsModel* optionsModel, QObject* parent) :
     QObject(parent),
-    m_node(node),
     optionsModel(optionsModel),
     peerTableModel(0),
     banTableModel(0),
@@ -81,19 +82,17 @@ ClientModel::~ClientModel()
 
 int ClientModel::getNumConnections(unsigned int flags) const
 {
-    CConnman::NumConnections connections = CConnman::CONNECTIONS_NONE;
+    LOCK(cs_vNodes);
+    if (flags == CONNECTIONS_ALL) // Shortcut if we want total
+        return vNodes.size();
 
-    if (flags == CONNECTIONS_IN)
-        connections = CConnman::CONNECTIONS_IN;
-    else if (flags == CONNECTIONS_OUT)
-        connections = CConnman::CONNECTIONS_OUT;
-    else if (flags == CONNECTIONS_ALL)
-        connections = CConnman::CONNECTIONS_ALL;
+    int nNum = 0;
+    for (CNode* pnode : vNodes) {
+        if (flags & (pnode->fInbound ? CONNECTIONS_IN : CONNECTIONS_OUT))
+            nNum++;
+    }
 
-    if (g_connman)
-        return static_cast<int>(g_connman->GetNodeCount(connections));
-
-    return 0;
+    return nNum;
 }
 
 QString ClientModel::getMasternodeCountString() const
@@ -128,12 +127,12 @@ int ClientModel::getNumBlocksAtStartup()
 
 quint64 ClientModel::getTotalBytesRecv() const
 {
-    return g_connman ? g_connman->GetTotalBytesRecv() : 0;
+    return CNode::GetTotalBytesRecv();
 }
 
 quint64 ClientModel::getTotalBytesSent() const
 {
-    return g_connman ? g_connman->GetTotalBytesSent() : 0;
+    return CNode::GetTotalBytesSent();
 }
 
 QDateTime ClientModel::getLastBlockDate() const
@@ -150,7 +149,7 @@ QString ClientModel::getLastBlockHash() const
 
 double ClientModel::getVerificationProgress() const
 {
-    return GuessVerificationProgress(Params().TxData(), cacheTip);
+    return Checkpoints::GuessVerificationProgress(cacheTip);
 }
 
 void ClientModel::updateTimer()
@@ -195,9 +194,9 @@ bool ClientModel::inInitialBlockDownload() const
 
 enum BlockSource ClientModel::getBlockSource() const
 {
-    if (node::fReindex)
+    if (fReindex)
         return BLOCK_SOURCE_REINDEX;
-    else if (node::fImporting)
+    else if (fImporting)
         return BLOCK_SOURCE_DISK;
     else if (getNumConnections() > 0)
         return BLOCK_SOURCE_NETWORK;
@@ -277,8 +276,8 @@ static void BlockTipChanged(ClientModel* clientmodel, bool initialSync, const CB
     // if we are in-sync, update the UI regardless of last update time
     if (!initialSync || now - nLastBlockTipUpdateNotification > MODEL_UPDATE_DELAY) {
         clientmodel->setCacheTip(pIndex);
-        clientmodel->setCacheImporting(node::fImporting);
-        clientmodel->setCacheReindexing(node::fReindex);
+        clientmodel->setCacheImporting(fImporting);
+        clientmodel->setCacheReindexing(fReindex);
         clientmodel->setCacheInitialSync(initialSync);
         Q_EMIT clientmodel->numBlocksChanged(pIndex->nHeight);
         nLastBlockTipUpdateNotification = now;

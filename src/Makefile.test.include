@@ -24,34 +24,31 @@ RAW_TEST_FILES =
 
 GENERATED_TEST_FILES = $(JSON_TEST_FILES:.json=.json.h) $(RAW_TEST_FILES:.raw=.raw.h)
 
-SCHILLINGCOIN_TEST_SUITE = \
+BITCOIN_TEST_SUITE = \
   test/test_schillingcoin.h \
   test/test_schillingcoin.cpp
 
 if ENABLE_WALLET
-SCHILLINGCOIN_TEST_SUITE += \
+BITCOIN_TEST_SUITE += \
   wallet/test/pos_test_fixture.cpp \
   wallet/test/pos_test_fixture.h
 endif
 
 # test_schillingcoin binary #
-SCHILLINGCOIN_TESTS =\
+BITCOIN_TESTS =\
   test/addrman_tests.cpp \
   test/allocator_tests.cpp \
-  test/amount_tests.cpp \
   test/base32_tests.cpp \
   test/base58_tests.cpp \
   test/base64_tests.cpp \
   test/bip32_tests.cpp \
   test/bip39_tests.cpp \
-  test/blockfilter_tests.cpp \
   test/checkblock_tests.cpp \
   test/Checkpoints_tests.cpp \
   test/coins_tests.cpp \
   test/compress_tests.cpp \
   test/crypto_tests.cpp \
   test/cuckoocache_tests.cpp \
-  test/dbwrapper_tests.cpp \
   test/DoS_tests.cpp \
   test/fs_tests.cpp \
   test/getarg_tests.cpp \
@@ -64,7 +61,6 @@ SCHILLINGCOIN_TESTS =\
   test/multisig_tests.cpp \
   test/netbase_tests.cpp \
   test/pmt_tests.cpp \
-  test/policyestimator_tests.cpp \
   test/random_tests.cpp \
   test/reverselock_tests.cpp \
   test/rpc_tests.cpp \
@@ -82,29 +78,27 @@ SCHILLINGCOIN_TESTS =\
   test/timedata_tests.cpp \
   test/torcontrol_tests.cpp \
   test/transaction_tests.cpp \
-  test/txvalidation_tests.cpp \
   test/uint256_tests.cpp \
   test/univalue_tests.cpp \
-  test/util_tests.cpp \
-  test/validation_tests.cpp
+  test/util_tests.cpp
 
 if ENABLE_WALLET
-SCHILLINGCOIN_TESTS += \
+BITCOIN_TESTS += \
   test/accounting_tests.cpp \
   wallet/test/pos_validations_tests.cpp \
   wallet/test/wallet_tests.cpp
 endif
 
-test_test_schillingcoin_SOURCES = $(SCHILLINGCOIN_TEST_SUITE) $(SCHILLINGCOIN_TESTS) $(JSON_TEST_FILES) $(RAW_TEST_FILES)
-test_test_schillingcoin_CPPFLAGS = $(AM_CPPFLAGS) $(SCHILLINGCOIN_INCLUDES) -I$(builddir)/test/ $(TESTDEFS) $(EVENT_FLAGS)
-test_test_schillingcoin_LDADD = $(LIBSCHILLINGCOIN_NODE) $(LIBSCHILLINGCOIN_CLI) $(LIBSCHILLINGCOIN_COMMON) $(LIBSCHILLINGCOIN_UTIL) $(LIBSCHILLINGCOIN_CRYPTO) $(LIBUNIVALUE) $(LIBSCHILLINGCOIN_BIGNUM) \
-  $(LIBDASHBLS) $(LIBLEVELDB) $(LIBLEVELDB_SSE42) $(LIBMEMENV) $(BOOST_LIBS) $(BOOST_UNIT_TEST_FRAMEWORK_LIB) $(LIBSECP256K1) $(EVENT_LIBS) $(EVENT_PTHREADS_LIBS)
+test_test_schillingcoin_SOURCES = $(BITCOIN_TEST_SUITE) $(BITCOIN_TESTS) $(JSON_TEST_FILES) $(RAW_TEST_FILES)
+test_test_schillingcoin_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) -I$(builddir)/test/ $(TESTDEFS) $(EVENT_FLAGS)
+test_test_schillingcoin_LDADD = $(LIBBITCOIN_SERVER) $(LIBBITCOIN_CLI) $(LIBBITCOIN_COMMON) $(LIBBITCOIN_UTIL) $(LIBBITCOIN_CRYPTO) $(LIBUNIVALUE) $(LIBBITCOIN_BIGNUM) \
+  $(LIBLEVELDB) $(LIBLEVELDB_SSE42) $(LIBMEMENV) $(BOOST_LIBS) $(BOOST_UNIT_TEST_FRAMEWORK_LIB) $(LIBSECP256K1) $(EVENT_LIBS) $(EVENT_PTHREADS_LIBS)
 if ENABLE_WALLET
-test_test_schillingcoin_LDADD += $(LIBSCHILLINGCOIN_WALLET)
+test_test_schillingcoin_LDADD += $(LIBBITCOIN_WALLET)
 endif
 test_test_schillingcoin_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 
-test_test_schillingcoin_LDADD += $(LIBSCHILLINGCOIN_CONSENSUS) $(BDB_LIBS) $(SSL_LIBS) $(CRYPTO_LIBS) $(MINIUPNPC_LIBS)
+test_test_schillingcoin_LDADD += $(LIBBITCOIN_CONSENSUS) $(BDB_LIBS) $(SSL_LIBS) $(CRYPTO_LIBS) $(MINIUPNPC_LIBS)
 test_test_schillingcoin_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS) -static
 
 if ENABLE_ZMQ
@@ -114,11 +108,11 @@ endif
 
 nodist_test_test_schillingcoin_SOURCES = $(GENERATED_TEST_FILES)
 
-$(SCHILLINGCOIN_TESTS): $(GENERATED_TEST_FILES)
+$(BITCOIN_TESTS): $(GENERATED_TEST_FILES)
 
-CLEAN_SCHILLINGCOIN_TEST = test/*.gcda test/*.gcno $(GENERATED_TEST_FILES)
+CLEAN_BITCOIN_TEST = test/*.gcda test/*.gcno $(GENERATED_TEST_FILES)
 
-CLEANFILES += $(CLEAN_SCHILLINGCOIN_TEST)
+CLEANFILES += $(CLEAN_BITCOIN_TEST)
 
 schillingcoin_test: $(TEST_BINARY)
 
@@ -126,9 +120,9 @@ schillingcoin_test_check: $(TEST_BINARY) FORCE
 	$(MAKE) check-TESTS TESTS=$^
 
 schillingcoin_test_clean : FORCE
-	rm -f $(CLEAN_SCHILLINGCOIN_TEST) $(test_test_schillingcoin_OBJECTS) $(TEST_BINARY)
+	rm -f $(CLEAN_BITCOIN_TEST) $(test_test_schillingcoin_OBJECTS) $(TEST_BINARY)
 
-check-local: $(SCHILLINGCOIN_TESTS:.cpp=.cpp.test)
+check-local: $(BITCOIN_TESTS:.cpp=.cpp.test)
 	@echo "Running test/util/bitcoin-util-test.py..."
 	$(PYTHON) $(top_builddir)/test/util/bitcoin-util-test.py
 	@echo "Running test/util/rpcauth-test.py..."

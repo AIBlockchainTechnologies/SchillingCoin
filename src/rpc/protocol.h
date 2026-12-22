@@ -5,48 +5,28 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SCHILLINGCOIN_RPCPROTOCOL_H
-#define SCHILLINGCOIN_RPCPROTOCOL_H
+#ifndef BITCOIN_RPCPROTOCOL_H
+#define BITCOIN_RPCPROTOCOL_H
 
-#include <cstdint>
-#include <string_view>
+#include <list>
+#include <map>
+#include <stdint.h>
+#include <string>
+#include <boost/filesystem.hpp>
+
+#include <univalue.h>
 
 //! HTTP status codes
-enum HTTPStatusCode : int
-{
+enum HTTPStatusCode {
     HTTP_OK                    = 200,
-    HTTP_NO_CONTENT            = 204,
     HTTP_BAD_REQUEST           = 400,
     HTTP_UNAUTHORIZED          = 401,
     HTTP_FORBIDDEN             = 403,
     HTTP_NOT_FOUND             = 404,
     HTTP_BAD_METHOD            = 405,
-    HTTP_CONTENT_TOO_LARGE     = 413,
     HTTP_INTERNAL_SERVER_ERROR = 500,
     HTTP_SERVICE_UNAVAILABLE   = 503,
 };
-
-//! Mapping of HTTP status codes to short string explanation.
-//! Copied from libevent http.c success_phrases[] and client_error_phrases[]
-inline std::string_view HTTPStatusReasonString(HTTPStatusCode code)
-{
-    switch (code) {
-    case HTTP_OK: return "OK";
-    case HTTP_NO_CONTENT: return "No Content";
-    case HTTP_BAD_REQUEST: return "Bad Request";
-    case HTTP_UNAUTHORIZED: return "Unauthorized";
-    case HTTP_FORBIDDEN: return "Forbidden";
-    case HTTP_NOT_FOUND: return "Not Found";
-    case HTTP_BAD_METHOD: return "Method Not Allowed";
-    case HTTP_CONTENT_TOO_LARGE: return "Content too large";
-    case HTTP_INTERNAL_SERVER_ERROR: return "Internal Server Error";
-    case HTTP_SERVICE_UNAVAILABLE: return "Service Unavailable";
-    }
-
-    // Reason phrases are optional and may be replaced by local variants.
-    // https://httpwg.org/specs/rfc9110.html#rfc.section.15.1
-    return "";
-}
 
 //! SchillingCoin RPC error codes
 enum RPCErrorCode {
@@ -83,10 +63,6 @@ enum RPCErrorCode {
     RPC_CLIENT_NODE_NOT_ADDED           = -24, //! Node has not been added before
     RPC_CLIENT_NODE_NOT_CONNECTED       = -29, //! Node to disconnect not found in connected nodes
     RPC_CLIENT_INVALID_IP_OR_SUBNET     = -30, //! Invalid IP/Subnet
-    RPC_CLIENT_P2P_DISABLED             = -31, //! No valid connection manager instance found
-
-    //! Chain errors
-    RPC_CLIENT_MEMPOOL_DISABLED         = -33, //! No mempool instance found
 
     //! Wallet errors
     RPC_WALLET_ERROR                    = -4, //! Unspecified problem with wallet (key not found etc.)
@@ -100,4 +76,18 @@ enum RPCErrorCode {
     RPC_WALLET_ALREADY_UNLOCKED         = -17, //! Wallet is already unlocked
 };
 
-#endif // SCHILLINGCOIN_RPCPROTOCOL_H
+std::string JSONRPCRequestObj(const std::string& strMethod, const UniValue& params, const UniValue& id);
+UniValue JSONRPCReplyObj(const UniValue& result, const UniValue& error, const UniValue& id);
+std::string JSONRPCReply(const UniValue& result, const UniValue& error, const UniValue& id);
+UniValue JSONRPCError(int code, const std::string& message);
+
+/** Get name of RPC authentication cookie file */
+boost::filesystem::path GetAuthCookieFile();
+/** Generate a new RPC authentication cookie and write it to disk */
+bool GenerateAuthCookie(std::string *cookie_out);
+/** Read the RPC authentication cookie from disk */
+bool GetAuthCookie(std::string *cookie_out);
+/** Delete RPC authentication cookie from disk */
+void DeleteAuthCookie();
+
+#endif // BITCOIN_RPCPROTOCOL_H

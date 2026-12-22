@@ -12,7 +12,6 @@
 #include "guiutil.h"
 #include "init.h"
 #include "key_io.h"
-#include "messagesigner.h"
 #include "walletmodel.h"
 #include "wallet/wallet.h"
 
@@ -198,10 +197,12 @@ void SettingsSignMessageWidgets::onSignMessageButtonSMClicked(){
         return;
     }
 
-    const std::string message = ui->messageIn_SM->document()->toPlainText().toStdString();
+    CDataStream ss(SER_GETHASH, 0);
+    ss << strMessageMagic;
+    ss << ui->messageIn_SM->document()->toPlainText().toStdString();
 
     std::vector<unsigned char> vchSig;
-    if (!key.SignCompact(CMessageSigner::GetMessageHash(message), vchSig)) {
+    if (!key.SignCompact(Hash(ss.begin(), ss.end()), vchSig)) {
         ui->statusLabel_SM->setStyleSheet("QLabel { color: red; }");
         ui->statusLabel_SM->setText(QString("<nobr>") + tr("Message signing failed.") + QString("</nobr>"));
         return;
@@ -249,10 +250,12 @@ void SettingsSignMessageWidgets::onVerifyMessage(){
         return;
     }
 
-    const std::string message = ui->messageIn_SM->document()->toPlainText().toStdString();
+    CDataStream ss(SER_GETHASH, 0);
+    ss << strMessageMagic;
+    ss << ui->messageIn_SM->document()->toPlainText().toStdString();
 
     CPubKey pubkey;
-    if (!pubkey.RecoverCompact(CMessageSigner::GetMessageHash(message), vchSig)) {
+    if (!pubkey.RecoverCompact(Hash(ss.begin(), ss.end()), vchSig)) {
         //ui->signatureOut_SM->setValid(false);
         ui->statusLabel_SM->setStyleSheet("QLabel { color: red; }");
         ui->statusLabel_SM->setText(tr("The signature did not match the message digest.") + QString(" ") + tr("Please check the signature and try again."));

@@ -5,35 +5,39 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "walletmodeltransaction.h"
-
-#include "policy/policy.h"
+#include "wallet/wallet.h"
 
 WalletModelTransaction::WalletModelTransaction(const std::vector<SendCoinsRecipient>& recipientsIn) :
-    recipients(recipientsIn)
+    recipients(recipientsIn),
+    walletTransaction(new CWalletTx()),
+    keyChange(nullptr),
+    fee(0)
 {
 }
 
-std::vector<SendCoinsRecipient> WalletModelTransaction::getRecipients() const
+WalletModelTransaction::~WalletModelTransaction()
+{
+    delete keyChange;
+    delete walletTransaction;
+}
+
+std::vector<SendCoinsRecipient> WalletModelTransaction::getRecipients()
 {
     return recipients;
 }
 
-CTransactionRef& WalletModelTransaction::getWtx()
+CWalletTx* WalletModelTransaction::getTransaction()
 {
-    return wtx;
-}
-
-void WalletModelTransaction::setWtx(const CTransactionRef& newTx)
-{
-    wtx = newTx;
+    return walletTransaction;
 }
 
 unsigned int WalletModelTransaction::getTransactionSize()
 {
-    return wtx ? GetVirtualTransactionSize(*wtx) : 0;
+    return (!walletTransaction ? 0 :
+            (::GetSerializeSize(*(CTransaction*)walletTransaction, SER_NETWORK, PROTOCOL_VERSION)));
 }
 
-CAmount WalletModelTransaction::getTransactionFee() const
+CAmount WalletModelTransaction::getTransactionFee()
 {
     return fee;
 }
@@ -43,7 +47,7 @@ void WalletModelTransaction::setTransactionFee(const CAmount& newFee)
     fee = newFee;
 }
 
-CAmount WalletModelTransaction::getTotalTransactionAmount() const
+CAmount WalletModelTransaction::getTotalTransactionAmount()
 {
     CAmount totalTransactionAmount = 0;
 
@@ -52,4 +56,14 @@ CAmount WalletModelTransaction::getTotalTransactionAmount() const
     }
 
     return totalTransactionAmount;
+}
+
+void WalletModelTransaction::newPossibleKeyChange(CWallet* wallet)
+{
+    keyChange = new CReserveKey(wallet);
+}
+
+CReserveKey* WalletModelTransaction::getPossibleKeyChange()
+{
+    return keyChange;
 }

@@ -4,7 +4,10 @@
 
 #include "qt/schillingcoin/mnmodel.h"
 
-#include "net.h"
+#include "activemasternode.h"
+#include "masternode-sync.h"
+#include "masternodeman.h"
+#include "net.h"        // for validateMasternodeIP
 #include "sync.h"
 #include "uint256.h"
 #include "wallet/wallet.h"

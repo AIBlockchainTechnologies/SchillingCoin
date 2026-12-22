@@ -7,18 +7,16 @@
 
 #include "chain.h"
 
-#include <util/log.h>
-
-#include <algorithm>
-#include <cassert>
-#include <limits>
 
 /**
  * CChain implementation
  */
-void CChain::SetTip(CBlockIndex& block)
+void CChain::SetTip(CBlockIndex* pindex)
 {
-    CBlockIndex* pindex = &block;
+    if (pindex == NULL) {
+        vChain.clear();
+        return;
+    }
     vChain.resize(pindex->nHeight + 1);
     while (pindex && vChain[pindex->nHeight] != pindex) {
         vChain[pindex->nHeight] = pindex;
@@ -26,37 +24,33 @@ void CChain::SetTip(CBlockIndex& block)
     }
 }
 
-std::vector<uint256> LocatorEntries(const CBlockIndex* index)
+CBlockLocator CChain::GetLocator(const CBlockIndex* pindex) const
 {
-    int step = 1;
-    std::vector<uint256> have;
-    if (index == nullptr) return have;
-    have.reserve(32);
+    int nStep = 1;
+    std::vector<uint256> vHave;
+    vHave.reserve(32);
 
-    while (index) {
-        have.emplace_back(index->GetBlockHash());
-        if (index->nHeight == 0) break;
-
+    if (!pindex)
+        pindex = Tip();
+    while (pindex) {
+        vHave.push_back(pindex->GetBlockHash());
+        // Stop when we have added the genesis block.
+        if (pindex->nHeight == 0)
+            break;
         // Exponentially larger steps back, plus the genesis block.
-        const int height = std::max(index->nHeight - step, 0);
-
-        // Use skiplist.
-        index = index->GetAncestor(height);
-
-        if (have.size() > 10) step *= 2;
+        int nHeight = std::max(pindex->nHeight - nStep, 0);
+        if (Contains(pindex)) {
+            // Use O(1) CChain index if possible.
+            pindex = (*this)[nHeight];
+        } else {
+            // Otherwise, use O(log n) skiplist.
+            pindex = pindex->GetAncestor(nHeight);
+        }
+        if (vHave.size() > 10)
+            nStep *= 2;
     }
 
-    return have;
-}
-
-CBlockLocator GetLocator(const CBlockIndex* index)
-{
-    return CBlockLocator{LocatorEntries(index)};
-}
-
-CBlockLocator CChain::GetLocator() const
-{
-    return ::GetLocator(Tip());
+    return CBlockLocator(vHave);
 }
 
 const CBlockIndex* CChain::FindFork(const CBlockIndex* pindex) const
@@ -68,6 +62,20 @@ const CBlockIndex* CChain::FindFork(const CBlockIndex* pindex) const
     while (pindex && !Contains(pindex))
         pindex = pindex->pprev;
     return pindex;
+}
+
+CBlockIndex::CBlockIndex(const CBlock& block):
+        nVersion{block.nVersion},
+        hashMerkleRoot{block.hashMerkleRoot},
+        nTime{block.nTime},
+        nBits{block.nBits},
+        nNonce{block.nNonce}
+{
+    ClearMapZcSupply();
+    if (block.nVersion == 4)
+        nAccumulatorCheckpoint = block.nAccumulatorCheckpoint;
+    if (block.IsProofOfStake())
+        SetProofOfStake();
 }
 
 void CBlockIndex::ClearMapZcSupply()
@@ -82,6 +90,26 @@ std::string CBlockIndex::ToString() const
         pprev, nHeight,
         hashMerkleRoot.ToString(),
         GetBlockHash().ToString());
+}
+
+CDiskBlockPos CBlockIndex::GetBlockPos() const
+{
+    CDiskBlockPos ret;
+    if (nStatus & BLOCK_HAVE_DATA) {
+        ret.nFile = nFile;
+        ret.nPos = nDataPos;
+    }
+    return ret;
+}
+
+CDiskBlockPos CBlockIndex::GetUndoPos() const
+{
+    CDiskBlockPos ret;
+    if (nStatus & BLOCK_HAVE_UNDO) {
+        ret.nFile = nFile;
+        ret.nPos = nUndoPos;
+    }
+    return ret;
 }
 
 CBlockHeader CBlockIndex::GetBlockHeader() const
@@ -137,9 +165,9 @@ int64_t CBlockIndex::GetMedianTimePast() const
 
 unsigned int CBlockIndex::GetStakeEntropyBit() const
 {
-    unsigned int nEntropyBit = (GetBlockHash().GetUint64(0) & 1);
+    unsigned int nEntropyBit = ((GetBlockHash().GetCheapHash()) & 1);
     if (gArgs.GetBoolArg("-printstakemodifier", false))
-        LogInfo("GetStakeEntropyBit: nHeight=%u hashBlock=%s nEntropyBit=%u\n", nHeight, GetBlockHash().ToString(), nEntropyBit);
+        LogPrintf("GetStakeEntropyBit: nHeight=%u hashBlock=%s nEntropyBit=%u\n", nHeight, GetBlockHash().ToString().c_str(), nEntropyBit);
 
     return nEntropyBit;
 }
@@ -159,9 +187,9 @@ void CBlockIndex::SetStakeModifier(const uint64_t nStakeModifier, bool fGenerate
     const size_t modSize = sizeof(nStakeModifier);
     vStakeModifier.resize(modSize);
     std::memcpy(vStakeModifier.data(), &nStakeModifier, modSize);
-    if (fGeneratedStakeModifier) {
+    if (fGeneratedStakeModifier)
         nFlags |= BLOCK_STAKE_MODIFIER;
-    }
+
 }
 
 // Sets V2 stake modifier

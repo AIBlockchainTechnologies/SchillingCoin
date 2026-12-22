@@ -5,21 +5,15 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SCHILLINGCOIN_MERKLEBLOCK_H
-#define SCHILLINGCOIN_MERKLEBLOCK_H
+#ifndef BITCOIN_MERKLEBLOCK_H
+#define BITCOIN_MERKLEBLOCK_H
 
-#include <common/bloom.h>
-#include <primitives/block.h>
-#include <primitives/transaction_identifier.h>
-#include <serialize.h>
-#include <uint256.h>
+#include "bloom.h"
+#include "primitives/block.h"
+#include "serialize.h"
+#include "uint256.h"
 
-#include <set>
 #include <vector>
-
-// Helper functions for serialization.
-std::vector<unsigned char> BitsToBytes(const std::vector<bool>& bits);
-std::vector<bool> BytesToBits(const std::vector<unsigned char>& bytes);
 
 /** Data structure that represents a partial merkle tree.
  *
@@ -60,54 +54,71 @@ class CPartialMerkleTree
 protected:
     /** the total number of transactions in the block */
     unsigned int nTransactions;
+
     /** node-is-parent-of-matched-txid bits */
     std::vector<bool> vBits;
+
     /** txids and internal hashes */
     std::vector<uint256> vHash;
+
     /** flag set when encountering invalid data */
     bool fBad;
+
     /** helper function to efficiently calculate the number of nodes at given height in the merkle tree */
-    unsigned int CalcTreeWidth(int height) const
+    unsigned int CalcTreeWidth(int height)
     {
         return (nTransactions + (1 << height) - 1) >> height;
     }
+
     /** calculate the hash of a node in the merkle tree (at leaf level: the txid's themselves) */
-    uint256 CalcHash(int height, unsigned int pos, const std::vector<Txid>& vTxid);
+    uint256 CalcHash(int height, unsigned int pos, const std::vector<uint256>& vTxid);
+
     /** recursive function that traverses tree nodes, storing the data as bits and hashes */
-    void TraverseAndBuild(int height, unsigned int pos, const std::vector<Txid>& vTxid, const std::vector<bool>& vMatch);
+    void TraverseAndBuild(int height, unsigned int pos, const std::vector<uint256>& vTxid, const std::vector<bool>& vMatch);
+
     /**
      * recursive function that traverses tree nodes, consuming the bits and hashes produced by TraverseAndBuild.
-     * it returns the hash of the respective node and its respective index.
+     * it returns the hash of the respective node.
      */
-    uint256 TraverseAndExtract(int height, unsigned int pos, unsigned int& nBitsUsed, unsigned int& nHashUsed,
-                               std::vector<Txid>& vMatch, std::vector<unsigned int>& vnIndex);
+    uint256 TraverseAndExtract(int height, unsigned int pos, unsigned int& nBitsUsed, unsigned int& nHashUsed, std::vector<uint256>& vMatch);
 
 public:
-    SERIALIZE_METHODS(CPartialMerkleTree, obj)
+    /** serialization implementation */
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
     {
-        READWRITE(obj.nTransactions, obj.vHash);
-        std::vector<unsigned char> bytes;
-        SER_WRITE(obj, bytes = BitsToBytes(obj.vBits));
-        READWRITE(bytes);
-        SER_READ(obj, obj.vBits = BytesToBits(bytes));
-        SER_READ(obj, obj.fBad = false);
+        READWRITE(nTransactions);
+        READWRITE(vHash);
+        std::vector<unsigned char> vBytes;
+        if (ser_action.ForRead()) {
+            READWRITE(vBytes);
+            CPartialMerkleTree& us = *(const_cast<CPartialMerkleTree*>(this));
+            us.vBits.resize(vBytes.size() * 8);
+            for (unsigned int p = 0; p < us.vBits.size(); p++)
+                us.vBits[p] = (vBytes[p / 8] & (1 << (p % 8))) != 0;
+            us.fBad = false;
+        } else {
+            vBytes.resize((vBits.size() + 7) / 8);
+            for (unsigned int p = 0; p < vBits.size(); p++)
+                vBytes[p / 8] |= vBits[p] << (p % 8);
+            READWRITE(vBytes);
+        }
     }
 
-    /** Construct a partial merkle tree from a list of transaction ids, and a mask that selects a subset of them */
-    CPartialMerkleTree(const std::vector<Txid>& vTxid, const std::vector<bool>& vMatch);
+    /** Construct a partial merkle tree from a list of transaction id's, and a mask that selects a subset of them */
+    CPartialMerkleTree(const std::vector<uint256>& vTxid, const std::vector<bool>& vMatch);
 
     CPartialMerkleTree();
 
     /**
-     * Extract the matching txids represented by this partial merkle tree
-     * and their respective indices within the partial tree.
-     * Returns the merkle root, or zero in case of failure.
+     * extract the matching txid's represented by this partial merkle tree.
+     * returns the merkle root, or 0 in case of failure
      */
-    uint256 ExtractMatches(std::vector<Txid>& vMatch, std::vector<unsigned int>& vnIndex);
-
-    /** Get the number of transactions represented by the Merkle proof. */
-    unsigned int GetNumTransactions() const { return nTransactions; }
+    uint256 ExtractMatches(std::vector<uint256>& vMatch);
 };
+
 
 /**
  * Used to relay blocks as header + vector<merkle branch>
@@ -120,34 +131,25 @@ public:
     CBlockHeader header;
     CPartialMerkleTree txn;
 
-    /**
-     * Public only for unit testing and relay testing (not relayed).
-     *
-     * Used only when a Bloom filter is specified to identify transactions
-     * that matched the filter.
-     */
-    std::vector<std::pair<unsigned int, Txid>> vMatchedTxn;
+public:
+    /** Public only for unit testing and relay testing (not relayed) */
+    std::vector<std::pair<unsigned int, uint256> > vMatchedTxn;
 
     /**
-     * Create from a CBlock, filtering transactions according to filter.
-     * This calls IsRelevantAndUpdate on the filter for each transaction,
-     * so the filter may be modified.
+     * Create from a CBlock, filtering transactions according to filter
+     * Note that this will call IsRelevantAndUpdate on the filter for each transaction,
+     * thus the filter will likely be modified.
      */
-    CMerkleBlock(const CBlock& block, CBloomFilter& filter) : CMerkleBlock(block, &filter, nullptr) {}
+    CMerkleBlock(const CBlock& block, CBloomFilter& filter);
 
-    /** Create from a CBlock, matching transaction IDs contained in the set. */
-    CMerkleBlock(const CBlock& block, const std::set<Txid>& txids) : CMerkleBlock(block, nullptr, &txids) {}
+    ADD_SERIALIZE_METHODS;
 
-    CMerkleBlock() = default;
-
-    SERIALIZE_METHODS(CMerkleBlock, obj)
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
     {
-        READWRITE(obj.header, obj.txn);
+        READWRITE(header);
+        READWRITE(txn);
     }
-
-private:
-    /** Combined constructor shared by Bloom-filter and explicit-txid construction. */
-    CMerkleBlock(const CBlock& block, CBloomFilter* filter, const std::set<Txid>* txids);
 };
 
-#endif // SCHILLINGCOIN_MERKLEBLOCK_H
+#endif // BITCOIN_MERKLEBLOCK_H

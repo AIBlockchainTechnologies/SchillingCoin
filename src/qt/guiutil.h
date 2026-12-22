@@ -1,16 +1,14 @@
 // Copyright (c) 2011-2013 The Bitcoin developers
 // Copyright (c) 2017-2019 The PIVX developers
-// Copyright (c) 2018-2020, 2026 The SchillingCoin developers
+// Copyright (c) 2018-2020 The SchillingCoin developers
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SCHILLINGCOIN_QT_GUIUTIL_H
-#define SCHILLINGCOIN_QT_GUIUTIL_H
+#ifndef BITCOIN_QT_GUIUTIL_H
+#define BITCOIN_QT_GUIUTIL_H
 
-#include "consensus/amount.h"
+#include "amount.h"
 #include "askpassphrasedialog.h"
-#include "netaddress.h"
-#include "node/connection_types.h"
 
 #include <QEvent>
 #include <QHeaderView>
@@ -22,8 +20,6 @@
 #include <QTableWidget>
 
 #include <boost/filesystem.hpp>
-
-#include <chrono>
 
 class QValidatedLineEdit;
 class SendCoinsRecipient;
@@ -242,28 +238,17 @@ boost::filesystem::path qstringToBoostPath(const QString& path);
 /* Convert OS specific boost path to QString through UTF-8 */
 QString boostPathToQString(const boost::filesystem::path& path);
 
-/** Convert enum Network to QString */
-QString NetworkToQString(Network net);
+/* Convert seconds into a QString with days, hours, mins, secs */
+QString formatDurationStr(int secs);
 
-/** Convert enum ConnectionType to QString */
-QString ConnectionTypeToQString(ConnectionType conn_type, bool prepend_direction);
-
-/** Convert seconds into a QString with days, hours, mins, secs */
-QString formatDurationStr(std::chrono::seconds dur);
-
-/** Convert peer connection time to a QString denominated in the most relevant unit. */
-QString FormatPeerAge(std::chrono::seconds time_connected);
-
-/** Format CNodeStats.nServices bitmask into a user-readable string */
+/* Format CNodeStats.nServices bitmask into a user-readable string */
 QString formatServicesStr(quint64 mask);
 
-/** Format a CNodeStats.m_last_ping_time into a user-readable string or display N/A, if 0 */
-QString formatPingTime(std::chrono::microseconds ping_time);
+/* Format a CNodeCombinedStats.dPingTime into a user-readable string or display N/A, if 0*/
+QString formatPingTime(double dPingTime);
 
-/** Format a CNodeCombinedStats.nTimeOffset into a user-readable string */
+/* Format a CNodeCombinedStats.nTimeOffset into a user-readable string. */
 QString formatTimeOffset(int64_t nTimeOffset);
-
-QString formatBytes(uint64_t bytes);
 
 #if defined(Q_OS_MAC)
     // workaround for Qt OSX Bug:
@@ -281,4 +266,4 @@ QString formatBytes(uint64_t bytes);
 
 } // namespace GUIUtil
 
-#endif // SCHILLINGCOIN_QT_GUIUTIL_H
+#endif // BITCOIN_QT_GUIUTIL_H

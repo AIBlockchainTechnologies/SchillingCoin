@@ -23,10 +23,10 @@ static const std::string strSecret1     ("87vK7Vayi3QLsuiva5yWSuVwSMhMcRM9dBsaD6
 static const std::string strSecret2     ("87FGYGFDg5SYfdD4XL593hr7do6f52czPecVsYSAXi8N4RGeS9i");
 static const std::string strSecret1C    ("YRYJwfAyJ9c2jhi3T2xQyLijGvM7yLTw4izDaNQLxBzgUYrQiPmJ");
 static const std::string strSecret2C    ("YNZyazHkwUbkmUpEYsBGWwHnHQTy2n9rJy1gS5k54YXVx3pE8n6N");
-static const std::string addr1  = "STQcd6zjSouYBiGcizvY2v7Vv5Tp5vqJvP";
-static const std::string addr2  = "Sg5EAVqkvmP4xrx5oVuRh4eWvUVgEHN8js";
-static const std::string addr1C = "SeYkmtzAR7TPUYZ72fYdEMzvHTu1BPNP6P";
-static const std::string addr2C = "SeLPvke7TtzJF3ALyQ1LQjWM5PWTuKV4B4";
+static const std::string addr1  = "DBFi8XAE1rcdCQfkv9w22n8Y9RxgaJnrDD";
+static const std::string addr2  = "DPvKfv1FVp69yZMDzeuugvfZ9pzYiMv1bs";
+static const std::string addr1C = "DNPrHK9ezAAUVExFDpZ7EE1xWpPskgp1gP";
+static const std::string addr2C = "DNBVSAoc2whPFjZVAZ1pQbXPJk1LRrDC8Q";
 
 static const std::string strAddressBad("Xta1praZQjyELweyMByXyiREw1ZRsjXzVP");
 
@@ -83,7 +83,7 @@ BOOST_AUTO_TEST_CASE(key_test1)
     for (int n=0; n<16; n++)
     {
         std::string strMsg = strprintf("Very secret message %i: 11", n);
-        uint256 hashMsg = Hash(strMsg);
+        uint256 hashMsg = Hash(strMsg.begin(), strMsg.end());
 
         // normal signatures
 
@@ -140,7 +140,7 @@ BOOST_AUTO_TEST_CASE(key_test1)
 
     std::vector<unsigned char> detsig, detsigc;
     std::string strMsg = "Very deterministic message";
-    uint256 hashMsg = Hash(strMsg);
+    uint256 hashMsg = Hash(strMsg.begin(), strMsg.end());
     BOOST_CHECK(key1.Sign(hashMsg, detsig));
     BOOST_CHECK(key1C.Sign(hashMsg, detsigc));
     BOOST_CHECK(detsig == detsigc);

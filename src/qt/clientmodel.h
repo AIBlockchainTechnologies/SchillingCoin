@@ -19,10 +19,6 @@ class OptionsModel;
 class PeerTableModel;
 class BanTableModel;
 
-namespace interfaces {
-class Node;
-}
-
 QT_BEGIN_NAMESPACE
 class QDateTime;
 class QTimer;
@@ -48,10 +44,9 @@ class ClientModel : public QObject
     Q_OBJECT
 
 public:
-    explicit ClientModel(interfaces::Node& node, OptionsModel* optionsModel, QObject* parent = nullptr);
+    explicit ClientModel(OptionsModel* optionsModel, QObject* parent = nullptr);
     ~ClientModel() override;
 
-    interfaces::Node& node() const { return m_node; }
     OptionsModel*    getOptionsModel();
     PeerTableModel*  getPeerTableModel();
     BanTableModel*   getBanTableModel();
@@ -94,7 +89,6 @@ public:
     bool getTorInfo(std::string& ip_port) const;
 
 private:
-    interfaces::Node& m_node;
     OptionsModel*   optionsModel;
     PeerTableModel* peerTableModel;
     BanTableModel*  banTableModel;

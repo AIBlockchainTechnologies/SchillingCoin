@@ -22,10 +22,10 @@
  * OTHER DEALINGS IN THE SOFTWARE.
  */
 
-#ifndef SCHILLINGCOIN_BIP39_H
-#define SCHILLINGCOIN_BIP39_H
+#ifndef SchillingCoin_BIP39_H
+#define SchillingCoin_BIP39_H
 
-#include <support/allocators/secure.h>
+#include "allocators.h"
 
 class CMnemonic
 {
@@ -38,4 +38,5 @@ public:
     // passphrase must be at most 256 characters or code may crash
     static void ToSeed(SecureString mnemonic, SecureString passphrase, SecureVector& seedRet);
 };
+
 #endif

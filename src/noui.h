@@ -1,29 +1,10 @@
-// Copyright (c) 2013-2020 The Bitcoin Core developers
-// Copyright (c) 2026 The SchillingCoin developers
-// Distributed under the MIT software license, see the accompanying
+// Copyright (c) 2013-2014 The Bitcoin developers
+// Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SCHILLINGCOIN_NOUI_H
-#define SCHILLINGCOIN_NOUI_H
+#ifndef BITCOIN_NOUI_H
+#define BITCOIN_NOUI_H
 
-#include <string>
+extern void noui_connect();
 
-struct bilingual_str;
-
-/** Non-GUI handler, which logs and prints messages. */
-void noui_ThreadSafeMessageBox(const bilingual_str& message, unsigned int style);
-/** Non-GUI handler, which logs and prints questions. */
-bool noui_ThreadSafeQuestion(const bilingual_str& /* ignored interactive message */, const std::string& message, unsigned int style);
-/** Non-GUI handler, which only logs a message. */
-void noui_InitMessage(const std::string& message);
-
-/** Connect all bitcoind signal handlers */
-void noui_connect();
-
-/** Redirect all bitcoind signal handlers to LogPrintf. Used to check or suppress output during test runs that produce expected errors */
-void noui_test_redirect();
-
-/** Reconnects the regular Non-GUI handlers after having used noui_test_redirect */
-void noui_reconnect();
-
-#endif // SCHILLINGCOIN_NOUI_H
+#endif // BITCOIN_NOUI_H

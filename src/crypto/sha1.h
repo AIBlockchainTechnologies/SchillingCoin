@@ -1,12 +1,12 @@
-// Copyright (c) 2014-2022 The Bitcoin Core developers
+// Copyright (c) 2014 The Bitcoin developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SCHILLINGCOIN_CRYPTO_SHA1_H
-#define SCHILLINGCOIN_CRYPTO_SHA1_H
+#ifndef BITCOIN_CRYPTO_SHA1_H
+#define BITCOIN_CRYPTO_SHA1_H
 
-#include <cstdlib>
 #include <stdint.h>
+#include <stdlib.h>
 
 /** A hasher class for SHA1. */
 class CSHA1
@@ -14,7 +14,7 @@ class CSHA1
 private:
     uint32_t s[5];
     unsigned char buf[64];
-    uint64_t bytes{0};
+    size_t bytes;
 
 public:
     static const size_t OUTPUT_SIZE = 20;
@@ -25,4 +25,4 @@ public:
     CSHA1& Reset();
 };
 
-#endif // SCHILLINGCOIN_CRYPTO_SHA1_H
+#endif // BITCOIN_CRYPTO_SHA1_H

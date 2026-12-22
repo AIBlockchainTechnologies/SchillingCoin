@@ -2,14 +2,12 @@
 // Copyright (c) 2013-2014 The NovaCoin Developers
 // Copyright (c) 2014-2018 The BlackCoin Developers
 // Copyright (c) 2015-2020 The PIVX developers
-// Copyright (c) 2018-2020, 2026 The SchillingCoin developers
+// Copyright (c) 2018-2020 The SchillingCoin developers
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "legacy/stakemodifier.h"
-#include "node/blockstorage.h"
-#include "util/log.h"
-#include "validation.h"
+#include "main.h"   // mapBlockIndex, chainActive
 
 /*
  * Old Modifier - Only for IBD
@@ -30,17 +28,23 @@ static int64_t GetStakeModifierSelectionIntervalSection(int nSection)
 // select a block from the candidate blocks in vSortedByTimestamp, excluding
 // already selected blocks in vSelectedBlocks, and with timestamp up to
 // nSelectionIntervalStop.
-static bool SelectBlockFromCandidates(std::vector<std::pair<int64_t, uint256> >& vSortedByTimestamp, std::map<uint256, const CBlockIndex*>& mapSelectedBlocks, int64_t nSel*ctionIntervalStop, uint64_t nStake*odifierPrev, const CBlockIndex** pindexSelected, const node::BlockManager& blockman)
+static bool SelectBlockFromCandidates(
+    std::vector<std::pair<int64_t, uint256> >& vSortedByTimestamp,
+    std::map<uint256, const CBlockIndex*>& mapSelectedBlocks,
+    int64_t nSelectionIntervalStop,
+    uint64_t nStakeModifierPrev,
+    const CBlockIndex** pindexSelected)
 {
     bool fModifierV2 = false;
     bool fFirstRun = true;
     bool fSelected = false;
-    arith_uint256 hashBest = ARITH_UINT256_ZERO;
+    uint256 hashBest;
     *pindexSelected = (const CBlockIndex*)0;
     for (const auto& item : vSortedByTimestamp) {
-        const CBlockIndex* pindex = blockman.LookupBlockIndex(item.second);
-        if (!pindex)
+        if (!mapBlockIndex.count(item.second))
             return error("%s : failed to find block index for candidate block %s", __func__, item.second.ToString().c_str());
+
+        const CBlockIndex* pindex = mapBlockIndex[item.second];
         if (fSelected && pindex->GetBlockTime() > nSelectionIntervalStop)
             break;
 
@@ -62,7 +66,7 @@ static bool SelectBlockFromCandidates(std::vector<std::pair<int64_t, uint256> >&
 
         CDataStream ss(SER_GETHASH, 0);
         ss << hashProof << nStakeModifierPrev;
-        arith_uint256 hashSelection = UintToArith256(Hash(ss));
+        uint256 hashSelection = Hash(ss.begin(), ss.end());
 
         // the selection hash is divided by 2**32 so that proof-of-stake block
         // is always favored over proof-of-work block. this is to preserve
@@ -80,85 +84,39 @@ static bool SelectBlockFromCandidates(std::vector<std::pair<int64_t, uint256> >&
         }
     }
     if (gArgs.GetBoolArg("-printstakemodifier", false))
-        LogInfo("%s : selection hash=%s\n", __func__, hashBest.ToString().c_str());
+        LogPrintf("%s : selection hash=%s\n", __func__, hashBest.ToString().c_str());
     return fSelected;
 }
 
-// The historical modifier-v1 used for a stake kernel is selected from the
-// candidate parent branch, not from the process-wide active chain.
-static bool GetOldModifier(const CBlockIndex* pindexFrom, const CBlockIndex* pindexPrev, uint64_t& nStakeModifier)
+// The stake modifier used to hash for a stake kernel is chosen as the stake
+// modifier about a selection interval later than the coin generating the kernel
+bool GetOldModifier(const CBlockIndex* pindexFrom, uint64_t& nStakeModifier)
 {
-    if (!pindexFrom) {
-        return error("%s: stake origin index is null", __func__);
-    }
+    int64_t nStakeModifierTime = pindexFrom->GetBlockTime();
+    const CBlockIndex* pindex = pindexFrom;
+    CBlockIndex* pindexNext = chainActive[pindex->nHeight + 1];
 
-    if (!pindexPrev) {
-        return error("%s: candidate parent index is null", __func__);
-    }
-
-    if (pindexFrom->nHeight > pindexPrev->nHeight) {
-        return error(
-            "%s: stake origin height %d is above candidate parent height %d",
-            __func__,
-            pindexFrom->nHeight,
-            pindexPrev->nHeight);
-    }
-
-    CChain candidate_chain;
-    candidate_chain.SetTip(*const_cast<CBlockIndex*>(pindexPrev));
-
-    if (!candidate_chain.Contains(pindexFrom)) {
-        return error(
-            "%s: stake origin %s is not an ancestor of candidate parent %s",
-            __func__,
-            pindexFrom->GetBlockHash().ToString(),
-            pindexPrev->GetBlockHash().ToString());
-    }
-
-    int64_t nStakeModifierTime{pindexFrom->GetBlockTime()};
-    const CBlockIndex* pindex{pindexFrom};
-
-    // Preserve the historical SCH algorithm: walk forward from the block
-    // containing the staking output until a generated modifier reaches the
-    // required selection interval.
+    // loop to find the stake modifier later by a selection interval
     do {
-        const CBlockIndex* pindexNext{candidate_chain.Next(pindex)};
         if (!pindexNext) {
-            return error(
-                "%s: reached candidate parent %s before finding a modifier "
-                "for stake origin %s",
-                __func__,
-                pindexPrev->GetBlockHash().ToString(),
-                pindexFrom->GetBlockHash().ToString());
+            // Should never happen
+            return error("%s : Null pindexNext, current block %s ", __func__, pindex->phashBlock->GetHex());
         }
-
         pindex = pindexNext;
-
-        if (pindex->GeneratedStakeModifier()) {
-            nStakeModifierTime = pindex->GetBlockTime();
-        }
-    } while (
-        nStakeModifierTime <
-        pindexFrom->GetBlockTime() + OLD_MODIFIER_INTERVAL);
+        if (pindex->GeneratedStakeModifier()) nStakeModifierTime = pindex->GetBlockTime();
+        pindexNext = chainActive[pindex->nHeight + 1];
+    } while (nStakeModifierTime < pindexFrom->GetBlockTime() + OLD_MODIFIER_INTERVAL);
 
     nStakeModifier = pindex->GetStakeModifierV1();
     return true;
 }
 
-bool GetOldStakeModifier(CStakeInput* stake, const CBlockIndex* pindexPrev, uint64_t& nStakeModifier)
+bool GetOldStakeModifier(CStakeInput* stake, uint64_t& nStakeModifier)
 {
-    if (!stake) {
-        return error("%s: stake input is null", __func__);
-    }
-
-    const CBlockIndex* pindexFrom{stake->GetIndexFrom()};
-    if (!pindexFrom) {
-        return error("%s: failed to get stake origin index", __func__);
-    }
-
-    if (!GetOldModifier(pindexFrom, pindexPrev, nStakeModifier)) {
-        return error("%s: failed to get historical kernel stake modifier", __func__);
-    }
+    const CBlockIndex* pindexFrom = stake->GetIndexFrom();
+    if (!pindexFrom) return error("%s : failed to get index from", __func__);
+    if (!GetOldModifier(pindexFrom, nStakeModifier))
+        return error("%s : failed to get kernel stake modifier", __func__);
 
     return true;
 }
@@ -176,7 +134,7 @@ bool GetOldStakeModifier(CStakeInput* stake, const CBlockIndex* pindexPrev, uint
 // block. This is to make it difficult for an attacker to gain control of
 // additional bits in the stake modifier, even after generating a chain of
 // blocks.
-bool ComputeNextStakeModifier(const CBlockIndex* pindexPrev, uint64_t& nStakeModifier, bool& fGeneratedStakeModifier, const node::BlockManager& blockman)
+bool ComputeNextStakeModifier(const CBlockIndex* pindexPrev, uint64_t& nStakeModifier, bool& fGeneratedStakeModifier)
 {
     nStakeModifier = 0;
     fGeneratedStakeModifier = false;
@@ -202,7 +160,7 @@ bool ComputeNextStakeModifier(const CBlockIndex* pindexPrev, uint64_t& nStakeMod
     nModifierTime = p->GetBlockTime();
 
     if (gArgs.GetBoolArg("-printstakemodifier", false))
-        LogInfo("%s : prev modifier= %s time=%s\n", __func__, std::to_string(nStakeModifier).c_str(), DateTimeStrFormat("%Y-%m-%d %H:%M:%S", nModifierTime).c_str());
+        LogPrintf("%s : prev modifier= %s time=%s\n", __func__, std::to_string(nStakeModifier).c_str(), DateTimeStrFormat("%Y-%m-%d %H:%M:%S", nModifierTime).c_str());
 
     if (nModifierTime / MODIFIER_INTERVAL >= pindexPrev->GetBlockTime() / MODIFIER_INTERVAL)
         return true;
@@ -231,7 +189,7 @@ bool ComputeNextStakeModifier(const CBlockIndex* pindexPrev, uint64_t& nStakeMod
         nSelectionIntervalStop += GetStakeModifierSelectionIntervalSection(nRound);
 
         // select a block from the candidates of current round
-        if (!SelectBlockFromCandidates(vSortedByTimestamp, mapSelectedBlocks, nSelectionIntervalStop, nStakeModifier, &pindex, blockman))
+        if (!SelectBlockFromCandidates(vSortedByTimestamp, mapSelectedBlocks, nSelectionIntervalStop, nStakeModifier, &pindex))
             return error("%s : unable to select block at round %d", __func__, nRound);
 
         // write the entropy bit of the selected block
@@ -240,8 +198,8 @@ bool ComputeNextStakeModifier(const CBlockIndex* pindexPrev, uint64_t& nStakeMod
         // add the selected block from candidates to selected list
         mapSelectedBlocks.insert(std::make_pair(pindex->GetBlockHash(), pindex));
         if (gArgs.GetBoolArg("-printstakemodifier", false))
-            LogInfo("%s : selected round %d stop=%s height=%d bit=%d\n", __func__,
-                    nRound, DateTimeStrFormat("%Y-%m-%d %H:%M:%S", nSelectionIntervalStop).c_str(), pindex->nHeight, pindex->GetStakeEntropyBit());
+            LogPrintf("%s : selected round %d stop=%s height=%d bit=%d\n", __func__,
+                nRound, DateTimeStrFormat("%Y-%m-%d %H:%M:%S", nSelectionIntervalStop).c_str(), pindex->nHeight, pindex->GetStakeEntropyBit());
     }
 
     // Print selection map for visualization of the selected blocks
@@ -261,10 +219,10 @@ bool ComputeNextStakeModifier(const CBlockIndex* pindexPrev, uint64_t& nStakeMod
             // 'W' indicates selected proof-of-work blocks
             strSelectionMap.replace(item.second->nHeight - nHeightFirstCandidate, 1, item.second->IsProofOfStake() ? "S" : "W");
         }
-        LogInfo("%s : selection height [%d, %d] map %s\n", __func__, nHeightFirstCandidate, pindexPrev->nHeight, strSelectionMap.c_str());
+        LogPrintf("%s : selection height [%d, %d] map %s\n", __func__, nHeightFirstCandidate, pindexPrev->nHeight, strSelectionMap.c_str());
     }
     if (gArgs.GetBoolArg("-printstakemodifier", false)) {
-        LogInfo("%s : new modifier=%s time=%s\n", __func__, std::to_string(nStakeModifierNew).c_str(), DateTimeStrFormat("%Y-%m-%d %H:%M:%S", pindexPrev->GetBlockTime()).c_str());
+        LogPrintf("%s : new modifier=%s time=%s\n", __func__, std::to_string(nStakeModifierNew).c_str(), DateTimeStrFormat("%Y-%m-%d %H:%M:%S", pindexPrev->GetBlockTime()).c_str());
     }
 
     nStakeModifier = nStakeModifierNew;

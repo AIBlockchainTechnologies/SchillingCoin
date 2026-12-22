@@ -9,7 +9,6 @@
 
 #include "script/standard.h"
 #include "util.h"
-#include "util/message.h"
 #include "wallet/wallet.h"
 #include "wallet/walletdb.h"
 
@@ -17,23 +16,6 @@
 #include <cassert>
 #include <limits>
 #include <stdexcept>
-
-namespace wallet {
-
-CKeyPool::CKeyPool()
-    : nTime(GetTime()),
-      fInternal(false),
-      m_pre_split(false)
-{
-}
-
-CKeyPool::CKeyPool(const CPubKey& vchPubKeyIn, bool fInternalIn)
-    : nTime(GetTime()),
-      vchPubKey(vchPubKeyIn),
-      fInternal(fInternalIn),
-      m_pre_split(false)
-{
-}
 
 static int64_t GetOldestKeyTimeInPool(const std::set<int64_t>& keypool_set, WalletBatch& batch)
 {
@@ -460,19 +442,3 @@ void ScriptPubKeyMan::MarkUnusedAddresses(const CScript& script)
         }
     }
 }
-
-SigningResult ScriptPubKeyMan::SignMessage(const std::string& message, const PKHash& pkhash, std::string& signature) const
-{
-    CKey key;
-    if (!wallet->GetKey(ToKeyID(pkhash), key)) {
-        return SigningResult::PRIVATE_KEY_NOT_AVAILABLE;
-    }
-
-    if (!MessageSign(key, message, signature)) {
-        return SigningResult::SIGNING_FAILED;
-    }
-
-    return SigningResult::OK;
-}
-
-} // namespace wallet

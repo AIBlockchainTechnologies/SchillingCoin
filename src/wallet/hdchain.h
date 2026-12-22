@@ -19,11 +19,12 @@ public:
 
     CHDAccount() : nExternalChainCounter(0), nInternalChainCounter(0) {}
 
-    SERIALIZE_METHODS(CHDAccount, obj)
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
     {
-        READWRITE(
-            obj.nExternalChainCounter,
-            obj.nInternalChainCounter);
+        READWRITE(nExternalChainCounter);
+        READWRITE(nInternalChainCounter);
     }
 };
 
@@ -59,18 +60,19 @@ public:
             mapAccounts(other.mapAccounts)
     {}
 
-    SERIALIZE_METHODS(CHDChain, obj)
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
     {
-        LOCK(obj.cs_accounts);
-
-        READWRITE(
-            obj.nVersion,
-            obj.id,
-            obj.fCrypted,
-            obj.vchSeed,
-            obj.vchMnemonic,
-            obj.vchMnemonicPassphrase,
-            obj.mapAccounts);
+        LOCK(cs_accounts);
+        READWRITE(this->nVersion);
+        nVersion = this->nVersion;
+        READWRITE(id);
+        READWRITE(fCrypted);
+        READWRITE(vchSeed);
+        READWRITE(vchMnemonic);
+        READWRITE(vchMnemonicPassphrase);
+        READWRITE(mapAccounts);
     }
 
     void swap(CHDChain& first, CHDChain& second) // nothrow
@@ -134,14 +136,16 @@ public:
 
     CHDPubKey() : nVersion(CHDPubKey::CURRENT_VERSION), nAccountIndex(0), nChangeIndex(0) {}
 
-    SERIALIZE_METHODS(CHDPubKey, obj)
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
     {
-        READWRITE(
-            obj.nVersion,
-            obj.extPubKey,
-            obj.hdchainID,
-            obj.nAccountIndex,
-            obj.nChangeIndex);
+        READWRITE(this->nVersion);
+        nVersion = this->nVersion;
+        READWRITE(extPubKey);
+        READWRITE(hdchainID);
+        READWRITE(nAccountIndex);
+        READWRITE(nChangeIndex);
     }
 
     std::string GetKeyPath() const;

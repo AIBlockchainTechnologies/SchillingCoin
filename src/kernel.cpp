@@ -7,7 +7,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "arith_uint256.h"
-#include "coins.h"
 #include "db.h"
 #include "kernel.h"
 #include "legacy/stakemodifier.h"
@@ -18,37 +17,28 @@
 #include "utilmoneystr.h"
 #include "util/system.h"
 
-std::optional<CStakeKernel> CStakeKernel::Create(const CBlockIndex* pindexPrev, CStakeInput* stakeInput, unsigned int nBits, int nTimeTx)
+/**
+ * CStakeKernel Constructor
+ *
+ * @param[in]   pindexPrev      index of the parent of the kernel block
+ * @param[in]   stakeInput      input for the coinstake of the kernel block
+ * @param[in]   nBits           target difficulty bits of the kernel block
+ * @param[in]   nTimeTx         time of the kernel block
+ */
+CStakeKernel::CStakeKernel(const CBlockIndex* const pindexPrev, CStakeInput* stakeInput, unsigned int nBits, int nTimeTx): stakeUniqueness(stakeInput->GetUniqueness()), nTime(nTimeTx), nBits(nBits), stakeValue(stakeInput->GetValue())
 {
-    if (!pindexPrev || !stakeInput) {
-        return std::nullopt;
+    if (!Params().GetConsensus().IsStakeModifierV2(pindexPrev->nHeight + 1)) { // Modifier v1
+        uint64_t nStakeModifier = 0;
+        if (!GetOldStakeModifier(stakeInput, nStakeModifier))
+            LogPrintf("%s : ERROR: Failed to get kernel stake modifier\n", __func__);
+        stakeModifier << nStakeModifier;
+    } else { // Modifier v2
+        stakeModifier << pindexPrev->GetStakeModifierV2();
     }
 
-    const CBlockIndex* pindexFrom{stakeInput->GetIndexFrom()};
-    if (!pindexFrom) {
-        return std::nullopt;
-    }
-
-    CStakeKernel kernel;
-    kernel.nTimeBlockFrom = pindexFrom->nTime;
-    kernel.stakeUniqueness = stakeInput->GetUniqueness();
-    kernel.nTime = nTimeTx;
-    kernel.nBits = nBits;
-    kernel.stakeValue = stakeInput->GetValue();
-
-    if (!Params().GetConsensus().IsStakeModifierV2(pindexPrev->nHeight + 1)) {
-        uint64_t nStakeModifier{0};
-
-        if (!GetOldStakeModifier(stakeInput, pindexPrev, nStakeModifier)) {
-            return std::nullopt;
-        }
-
-        kernel.stakeModifier << nStakeModifier;
-    } else {
-        kernel.stakeModifier << pindexPrev->GetStakeModifierV2();
-    }
-
-    return kernel;
+    const CBlockIndex* pindexFrom = stakeInput->GetIndexFrom();
+    assert(pindexFrom);
+    nTimeBlockFrom = pindexFrom->nTime;
 }
 
 // Return stake kernel hash
@@ -56,7 +46,7 @@ uint256 CStakeKernel::GetHash() const
 {
     CDataStream ss(stakeModifier);
     ss << nTimeBlockFrom << stakeUniqueness << nTime;
-    return Hash(ss);
+    return Hash(ss.begin(), ss.end());
 }
 
 // Check that the kernel hash meets the target required
@@ -73,7 +63,7 @@ bool CStakeKernel::CheckKernelHash(bool fSkipLog) const
     const bool res = hashProofOfStake < bnTarget;
 
     if (!fSkipLog || res) {
-        LogPrint(BCLog::POS, "%s : Proof Of Stake:"
+        LogPrint(BCLog::STAKING, "%s : Proof Of Stake:"
                             "\nssUniqueID=%s"
                             "\nnTimeTx=%d"
                             "\nhashProofOfStake=%s"
@@ -90,56 +80,31 @@ bool CStakeKernel::CheckKernelHash(bool fSkipLog) const
  * PoS Validation
  ***********************************/
 
-static bool LoadStakeInput(const CBlock& block, const CBlockIndex* pindexPrev, const CCoinsViewCache& view, std::unique_ptr<CStakeInput>& stake)
+// helper function for CheckProofOfStake and GetStakeKernelHash
+bool LoadStakeInput(const CBlock& block, const CBlockIndex* pindexPrev, std::unique_ptr<CStakeInput>& stake)
 {
-    if (!pindexPrev)
-        return error("%s: candidate parent index is null", __func__);
+    // If previous index is not provided, look for it in the blockmap
+    if (!pindexPrev) {
+        BlockMap::iterator mi = mapBlockIndex.find(block.hashPrevBlock);
+        if (mi != mapBlockIndex.end() && (*mi).second)
+            pindexPrev = (*mi).second;
+        else
+            return error("%s : couldn't find previous block", __func__);
+    } else {
+        // check that this is the actual parent block
+        if (block.hashPrevBlock != pindexPrev->GetBlockHash())
+            return error("%s : previous block mismatch", __func__);
+    }
 
-    if (block.hashPrevBlock != pindexPrev->GetBlockHash())
-        return error("%s: previous block mismatch", __func__);
-
+    // Check that this is a PoS block
     if (!block.IsProofOfStake())
-        return error("%s: called on non-PoS block", __func__);
+        return error("called on non PoS block");
 
-    if (block.vtx.size() < 2 || !block.vtx[1]->IsCoinStake())
-        return error("%s: malformed proof-of-stake block", __func__);
+    // Construct the stakeinput object
+    const CTxIn& txin = block.vtx[1].vin[0];
+    stake = std::unique_ptr<CStakeInput>(new CSchStake());
 
-    if (block.vtx[1]->vin.empty())
-        return error("%s: coinstake has no inputs", __func__);
-
-    const COutPoint& prevout{block.vtx[1]->vin[0].prevout};
-
-    Coin coin;
-    if (!view.GetCoin(prevout, coin) || coin.IsSpent())
-        return error(
-            "%s: staking prevout %s:%u is unavailable",
-            __func__,
-            prevout.hash.ToString(),
-            prevout.n);
-
-    if (coin.nHeight > static_cast<uint32_t>(pindexPrev->nHeight))
-        return error(
-            "%s: staking prevout height %u exceeds candidate parent height %d",
-            __func__,
-            coin.nHeight,
-            pindexPrev->nHeight);
-
-    const CBlockIndex* pindexFrom{
-        pindexPrev->GetAncestor(static_cast<int>(coin.nHeight))};
-
-    if (!pindexFrom || pindexFrom->nHeight != static_cast<int>(coin.nHeight))
-        return error(
-            "%s: unable to resolve stake origin at height %u on candidate branch",
-            __func__,
-            coin.nHeight);
-
-    auto schStake{std::make_unique<CSchStake>()};
-
-    if (!schStake->SetPrevout(coin.out, prevout, pindexFrom))
-        return error("%s: failed to initialize SCH stake input", __func__);
-
-    stake = std::move(schStake);
-    return true;
+    return stake->InitFromTxIn(txin);
 }
 
 /*
@@ -151,7 +116,7 @@ static bool LoadStakeInput(const CBlock& block, const CBlockIndex* pindexPrev, c
  * @param[in]   nTimeTx         new blocktime
  * @return      bool            true if stake kernel hash meets target protocol
  */
-bool Stake(Chainstate& chainstate, const CBlockIndex* pindexPrev, CStakeInput* stakeInput, unsigned int nBits, int64_t& nTimeTx)
+bool Stake(const CBlockIndex* pindexPrev, CStakeInput* stakeInput, unsigned int nBits, int64_t& nTimeTx)
 {
     if (!stakeInput)
         return false;
@@ -172,17 +137,8 @@ bool Stake(Chainstate& chainstate, const CBlockIndex* pindexPrev, CStakeInput* s
         if (!stakeInput->ContextCheck(nHeightTx, nTimeTx))
             return false;
 
-        const auto stakeKernel{
-            CStakeKernel::Create(
-                pindexPrev,
-                stakeInput,
-                nBits,
-                nTimeTx)};
-
-        if (!stakeKernel)
-            return false;
-
-        return stakeKernel->CheckKernelHash(true);
+        CStakeKernel stakeKernel(pindexPrev, stakeInput, nBits, nTimeTx);
+        return stakeKernel.CheckKernelHash(true);
     }
 
     nTimeTx = pindexPrev->nTime;
@@ -191,11 +147,8 @@ bool Stake(Chainstate& chainstate, const CBlockIndex* pindexPrev, CStakeInput* s
 
     while (nTryTime < maxTime) {
         // A new block arrived, so stop searching on the previous tip.
-        {
-            LOCK(cs_main);
-            if (chainstate.m_chain.Tip() != pindexPrev)
-                break;
-        }
+        if (chainActive.Height() != pindexPrev->nHeight)
+            break;
 
         ++nTryTime;
 
@@ -203,14 +156,8 @@ bool Stake(Chainstate& chainstate, const CBlockIndex* pindexPrev, CStakeInput* s
         if (!stakeInput->ContextCheck(nHeightTx, nTryTime))
             continue;
 
-        const auto stakeKernel{
-            CStakeKernel::Create(
-                pindexPrev,
-                stakeInput,
-                nBits,
-                nTryTime)};
-
-        if (!stakeKernel || !stakeKernel->CheckKernelHash(true))
+        CStakeKernel stakeKernel(pindexPrev, stakeInput, nBits, nTryTime);
+        if (!stakeKernel.CheckKernelHash(true))
             continue;
 
         nTimeTx = nTryTime;
@@ -220,30 +167,30 @@ bool Stake(Chainstate& chainstate, const CBlockIndex* pindexPrev, CStakeInput* s
     return false;
 }
 
-bool CheckProofOfStake(const CBlock& block, std::string& strError, const CBlockIndex* pindexPrev, const CCoinsViewCache& view)
+bool CheckProofOfStake(const CBlock& block, std::string& strError, const CBlockIndex* pindexPrev)
 {
-    // Initialize the stake input against the candidate branch UTXO view.
+    // Initialize stake input
     std::unique_ptr<CStakeInput> stakeInput;
-    if (!LoadStakeInput(block, pindexPrev, view, stakeInput)) {
+    if (!LoadStakeInput(block, pindexPrev, stakeInput)) {
         strError = "stake input initialization failed";
         return false;
     }
 
-    // Stake input contextual checks.
+    // Stake input contextual checks
     if (!stakeInput->ContextCheck(pindexPrev->nHeight + 1, block.nTime)) {
         strError = "stake input failing contextual checks";
         return false;
     }
 
-    // Verify the coinstake input signature.
+    // Verify signature
     CTxOut stakePrevout;
     if (!stakeInput->GetTxOutFrom(stakePrevout)) {
         strError = "unable to get stake prevout for coinstake";
         return false;
     }
 
-    const CTransactionRef& tx = block.vtx[1];
-    const CTxIn& txin = tx->vin[0];
+    const CTransaction& tx = block.vtx[1];
+    const CTxIn& txin = tx.vin[0];
 
     ScriptError serror;
     if (!VerifyScript(
@@ -251,10 +198,10 @@ bool CheckProofOfStake(const CBlock& block, std::string& strError, const CBlockI
             stakePrevout.scriptPubKey,
             STANDARD_SCRIPT_VERIFY_FLAGS,
             TransactionSignatureChecker(
-                tx.get(),
+                &tx,
                 0,
-                stakePrevout.nValue,
-                MissingDataBehavior::ASSERT_FAIL),
+                stakePrevout.nValue),
+            SIGVERSION_BASE,
             &serror)) {
         strError = strprintf(
             "signature fails: %s",
@@ -262,24 +209,19 @@ bool CheckProofOfStake(const CBlock& block, std::string& strError, const CBlockI
         return false;
     }
 
-    // Verify Proof Of Stake.
-    const auto stakeKernel{
-        CStakeKernel::Create(
-            pindexPrev,
-            stakeInput.get(),
-            block.nBits,
-            block.nTime)};
+    // Verify Proof Of Stake
+    CStakeKernel stakeKernel(
+        pindexPrev,
+        stakeInput.get(),
+        block.nBits,
+        block.nTime);
 
-    if (!stakeKernel) {
-        strError = "stake kernel initialization failed";
-        return false;
-    }
-
-    if (!stakeKernel->CheckKernelHash()) {
+    if (!stakeKernel.CheckKernelHash()) {
         strError = "kernel hash check fails";
         return false;
     }
 
+    // All good
     return true;
 }
 
@@ -294,21 +236,12 @@ bool CheckProofOfStake(const CBlock& block, std::string& strError, const CBlockI
  */
 bool GetStakeKernelHash(uint256& hashRet, const CBlock& block, const CBlockIndex* pindexPrev)
 {
-    // Initialize stake input.
+    // Initialize stake input
     std::unique_ptr<CStakeInput> stakeInput;
     if (!LoadStakeInput(block, pindexPrev, stakeInput))
         return error("%s : stake input initialization failed", __func__);
 
-    const auto stakeKernel{
-        CStakeKernel::Create(
-            pindexPrev,
-            stakeInput.get(),
-            block.nBits,
-            block.nTime)};
-
-    if (!stakeKernel)
-        return error("%s : stake kernel initialization failed", __func__);
-
-    hashRet = stakeKernel->GetHash();
+    CStakeKernel stakeKernel(pindexPrev, stakeInput.get(), block.nBits, block.nTime);
+    hashRet = stakeKernel.GetHash();
     return true;
 }

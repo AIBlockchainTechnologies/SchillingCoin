@@ -5,32 +5,26 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include "pow.h"
 #include "txdb.h"
+
+#include "main.h"
+#include "pow.h"
 #include "uint256.h"
 #include "util/system.h"
-#include "validation.h"
 
 #include <stdint.h>
 
 #include <boost/thread.hpp>
 
-static constexpr uint8_t DB_COIN{'C'};
-static constexpr uint8_t DB_BLOCK_FILES{'f'};
-static constexpr uint8_t DB_BLOCK_INDEX{'b'};
-static constexpr uint8_t DB_BEST_BLOCK{'B'};
-static constexpr uint8_t DB_HEAD_BLOCKS{'H'};
-static constexpr uint8_t DB_FLAG{'F'};
-static constexpr uint8_t DB_INT{'I'};
-static constexpr uint8_t DB_REINDEX_FLAG{'R'};
-static constexpr uint8_t DB_LAST_BLOCK{'l'};
+static const char DB_COIN = 'C';
+static const char DB_BEST_BLOCK = 'B';
 
 namespace {
 
 struct CoinEntry
 {
     COutPoint* outpoint;
-    uint8_t key;
+    char key;
 
     explicit CoinEntry(const COutPoint* ptr)
         : outpoint(const_cast<COutPoint*>(ptr)),
@@ -38,12 +32,27 @@ struct CoinEntry
     {
     }
 
-    SERIALIZE_METHODS(CoinEntry, obj)
+    unsigned int GetSerializeSize(int nType, int nVersion) const
     {
-        READWRITE(
-            obj.key,
-            obj.outpoint->hash,
-            VARINT(obj.outpoint->n));
+        return ::GetSerializeSize(key, nType, nVersion) +
+               ::GetSerializeSize(outpoint->hash, nType, nVersion) +
+               ::GetSerializeSize(VARINT(outpoint->n), nType, nVersion);
+    }
+
+    template <typename Stream>
+    void Serialize(Stream& s, int nType, int nVersion) const
+    {
+        ::Serialize(s, key, nType, nVersion);
+        ::Serialize(s, outpoint->hash, nType, nVersion);
+        ::Serialize(s, VARINT(outpoint->n), nType, nVersion);
+    }
+
+    template <typename Stream>
+    void Unserialize(Stream& s, int nType, int nVersion)
+    {
+        ::Unserialize(s, key, nType, nVersion);
+        ::Unserialize(s, outpoint->hash, nType, nVersion);
+        ::Unserialize(s, VARINT(outpoint->n), nType, nVersion);
     }
 };
 
@@ -54,49 +63,22 @@ static void BatchWriteHashBestChain(CDBBatch& batch, const uint256& hash)
     batch.Write(DB_BEST_BLOCK, hash);
 }
 
-CCoinsViewDB::CCoinsViewDB(
-    fs::path ldb_path,
-    size_t cache_size_bytes,
-    bool in_memory,
-    bool should_wipe)
-    : m_db(std::make_unique<CDBWrapper>(
-          ldb_path,
-          cache_size_bytes,
-          in_memory,
-          should_wipe)),
-      m_ldb_path(std::move(ldb_path)),
-      m_is_memory(in_memory)
+CCoinsViewDB::CCoinsViewDB(size_t nCacheSize, bool fMemory, bool fWipe) : db(GetDataDir() / "chainstate", nCacheSize, fMemory, fWipe)
 {
-}
-
-void CCoinsViewDB::ResizeCache(size_t new_cache_size)
-{
-    AssertLockHeld(::cs_main);
-
-    if (m_is_memory) {
-        return;
-    }
-
-    m_db.reset();
-    m_db = std::make_unique<CDBWrapper>(
-        m_ldb_path,
-        new_cache_size,
-        m_is_memory,
-        false);
 }
 
 bool CCoinsViewDB::GetCoin(
     const COutPoint& outpoint,
     Coin& coin) const
 {
-    return m_db->Read(
+    return db.Read(
         CoinEntry(&outpoint),
         coin);
 }
 
 bool CCoinsViewDB::HaveCoin(const COutPoint& outpoint) const
 {
-    return m_db->Exists(
+    return db.Exists(
         CoinEntry(&outpoint));
 }
 
@@ -104,25 +86,15 @@ uint256 CCoinsViewDB::GetBestBlock() const
 {
     uint256 hashBestChain;
 
-    if (!m_db->Read(DB_BEST_BLOCK, hashBestChain))
+    if (!db.Read(DB_BEST_BLOCK, hashBestChain))
         return UINT256_ZERO;
 
     return hashBestChain;
 }
 
-std::vector<uint256> CCoinsViewDB::GetHeadBlocks() const
-{
-    std::vector<uint256> vhashHeadBlocks;
-
-    if (!m_db->Read(DB_HEAD_BLOCKS, vhashHeadBlocks))
-        return std::vector<uint256>();
-
-    return vhashHeadBlocks;
-}
-
 bool CCoinsViewDB::BatchWrite(CCoinsMap& mapCoins, const uint256& hashBlock)
 {
-    CDBBatch batch(*m_db);
+    CDBBatch batch;
     size_t count = 0;
     size_t changed = 0;
 
@@ -147,18 +119,18 @@ bool CCoinsViewDB::BatchWrite(CCoinsMap& mapCoins, const uint256& hashBlock)
     if (!hashBlock.IsNull())
         BatchWriteHashBestChain(batch, hashBlock);
 
-    LogDebug(BCLog::COINDB, "Committing %u changed transaction outputs (out of %u) to coin database...\n",
+    LogPrint(BCLog::COINDB,"Committing %u changed transaction outputs (out of %u) to coin database...\n",
         static_cast<unsigned int>(changed),
         static_cast<unsigned int>(count));
 
-    return m_db->WriteBatch(batch);
+    return db.WriteBatch(batch);
 }
 
 CCoinsViewCursor* CCoinsViewDB::Cursor() const
 {
     CCoinsViewDBCursor* cursor =
         new CCoinsViewDBCursor(
-            m_db->NewIterator(),
+            const_cast<CDBWrapper*>(&db)->NewIterator(),
             GetBestBlock());
 
     COutPoint outpoint;
@@ -197,6 +169,14 @@ bool CCoinsViewDBCursor::GetValue(Coin& coin) const
     return pcursor->GetValue(coin);
 }
 
+unsigned int CCoinsViewDBCursor::GetValueSize() const
+{
+    if (!Valid())
+        return 0;
+
+    return pcursor->GetValueSize();
+}
+
 bool CCoinsViewDBCursor::Valid() const
 {
     return pcursor->Valid() &&
@@ -222,7 +202,7 @@ void CCoinsViewDBCursor::Next()
 
 size_t CCoinsViewDB::EstimateSize() const
 {
-    return m_db->EstimateSize(DB_COIN, uint8_t(DB_COIN + 1));
+    return db.EstimateSize(DB_COIN, (char)(DB_COIN+1));
 }
 
 CBlockTreeDB::CBlockTreeDB(size_t nCacheSize, bool fMemory, bool fWipe) : CDBWrapper(GetDataDir() / "blocks" / "index", nCacheSize, fMemory, fWipe)
@@ -231,92 +211,103 @@ CBlockTreeDB::CBlockTreeDB(size_t nCacheSize, bool fMemory, bool fWipe) : CDBWra
 
 bool CBlockTreeDB::WriteBlockIndex(const CDiskBlockIndex& blockindex)
 {
-    return Write(std::make_pair(DB_BLOCK_INDEX, blockindex.GetBlockHash()), blockindex);
+    return Write(std::make_pair('b', blockindex.GetBlockHash()), blockindex);
 }
 
 bool CBlockTreeDB::ReadBlockFileInfo(int nFile, CBlockFileInfo& info)
 {
-    return Read(std::make_pair(DB_BLOCK_FILES, nFile), info);
+    return Read(std::make_pair('f', nFile), info);
 }
 
 bool CBlockTreeDB::WriteReindexing(bool fReindexing)
 {
     if (fReindexing)
-        return Write(DB_REINDEX_FLAG, uint8_t{'1'});
+        return Write('R', '1');
     else
-        return Erase(DB_REINDEX_FLAG);
+        return Erase('R');
 }
 
 bool CBlockTreeDB::ReadReindexing(bool& fReindexing)
 {
-    fReindexing = Exists(DB_REINDEX_FLAG);
+    fReindexing = Exists('R');
     return true;
 }
 
 bool CBlockTreeDB::ReadLastBlockFile(int& nFile)
 {
-    return Read(DB_LAST_BLOCK, nFile);
+    return Read('l', nFile);
 }
 
 bool CBlockTreeDB::WriteBatchSync(const std::vector<std::pair<int, const CBlockFileInfo*> >& fileInfo, int nLastFile, const std::vector<const CBlockIndex*>& blockinfo) {
-    CDBBatch batch(*this);
+    CDBBatch batch;
     for (std::vector<std::pair<int, const CBlockFileInfo*> >::const_iterator it=fileInfo.begin(); it != fileInfo.end(); it++) {
-        batch.Write(std::make_pair(DB_BLOCK_FILES, it->first), *it->second);
+        batch.Write(std::make_pair('f', it->first), *it->second);
     }
-    batch.Write(DB_LAST_BLOCK, nLastFile);
+    batch.Write('l', nLastFile);
     for (std::vector<const CBlockIndex*>::const_iterator it=blockinfo.begin(); it != blockinfo.end(); it++) {
-        batch.Write(std::make_pair(DB_BLOCK_INDEX, (*it)->GetBlockHash()), CDiskBlockIndex(*it));
+        batch.Write(std::make_pair('b', (*it)->GetBlockHash()), CDiskBlockIndex(*it));
     }
     return WriteBatch(batch, true);
 }
 
+bool CBlockTreeDB::ReadTxIndex(const uint256& txid, CDiskTxPos& pos)
+{
+    return Read(std::make_pair('t', txid), pos);
+}
+
+bool CBlockTreeDB::WriteTxIndex(const std::vector<std::pair<uint256, CDiskTxPos> >& vect)
+{
+    CDBBatch batch;
+    for (std::vector<std::pair<uint256, CDiskTxPos> >::const_iterator it = vect.begin(); it != vect.end(); it++)
+        batch.Write(std::make_pair('t', it->first), it->second);
+    return WriteBatch(batch);
+}
+
 bool CBlockTreeDB::WriteFlag(const std::string& name, bool fValue)
 {
-    return Write(std::make_pair(DB_FLAG, name), fValue ? uint8_t{'1'} : uint8_t{'0'});
+    return Write(std::make_pair('F', name), fValue ? '1' : '0');
 }
 
 bool CBlockTreeDB::ReadFlag(const std::string& name, bool& fValue)
 {
-    uint8_t ch;
-    if (!Read(std::make_pair(DB_FLAG, name), ch))
+    char ch;
+    if (!Read(std::make_pair('F', name), ch))
         return false;
-    fValue = ch == uint8_t{'1'};
+    fValue = ch == '1';
     return true;
 }
 
 bool CBlockTreeDB::WriteInt(const std::string& name, int nValue)
 {
-    return Write(std::make_pair(DB_INT, name), nValue);
+    return Write(std::make_pair('I', name), nValue);
 }
 
 bool CBlockTreeDB::ReadInt(const std::string& name, int& nValue)
 {
-    return Read(std::make_pair(DB_INT, name), nValue);
+    return Read(std::make_pair('I', name), nValue);
 }
 
-bool CBlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& consensusParams, std::function<CBlockIndex*(const uint256&)> insertBlockIndex)
+bool CBlockTreeDB::LoadBlockIndexGuts()
 {
-    AssertLockHeld(::cs_main);
-
     boost::scoped_ptr<CDBIterator> pcursor(NewIterator());
 
-    pcursor->Seek(std::make_pair(DB_BLOCK_INDEX, UINT256_ZERO));
+    pcursor->Seek(std::make_pair('b', UINT256_ZERO));
 
     // Load mapBlockIndex
     while (pcursor->Valid()) {
         boost::this_thread::interruption_point();
         try {
-            std::pair<uint8_t, uint256> key;
+            std::pair<char, uint256> key;
 
-            if (pcursor->GetKey(key) && key.first == DB_BLOCK_INDEX) {
+            if (pcursor->GetKey(key) && key.first == 'b') {
                 CDiskBlockIndex diskindex;
 
                 if (!pcursor->GetValue(diskindex))
                     return error("%s : failed to read block index value", __func__);
 
                 // Construct block index object
-                CBlockIndex* pindexNew = insertBlockIndex(diskindex.GetBlockHash());
-                pindexNew->pprev = insertBlockIndex(diskindex.hashPrev);
+                CBlockIndex* pindexNew = InsertBlockIndex(diskindex.GetBlockHash());
+                pindexNew->pprev = InsertBlockIndex(diskindex.hashPrev);
                 pindexNew->nHeight = diskindex.nHeight;
                 pindexNew->nFile = diskindex.nFile;
                 pindexNew->nDataPos = diskindex.nDataPos;
@@ -340,8 +331,8 @@ bool CBlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& consensusParams, 
                 pindexNew->nFlags = diskindex.nFlags;
                 pindexNew->vStakeModifier = diskindex.vStakeModifier;
 
-                if (pindexNew->nHeight <= consensusParams.height_last_PoW) {
-                    if (!CheckProofOfWork(pindexNew->GetBlockHash(), pindexNew->nBits, consensusParams))
+                if (pindexNew->nHeight <= Params().GetConsensus().height_last_PoW) {
+                    if (!CheckProofOfWork(pindexNew->GetBlockHash(), pindexNew->nBits))
                         return error("LoadBlockIndex() : CheckProofOfWork failed: %s", pindexNew->ToString());
                 }
 

@@ -94,7 +94,7 @@
            <item>
             <widget class="QLabel" name="labelSubtitleLocation">
              <property name="text">
-              <string>Export Transaction History</string>
+              <string>Where</string>
              </property>
             </widget>
            </item>

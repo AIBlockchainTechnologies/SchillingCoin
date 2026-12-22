@@ -8,76 +8,17 @@
 #ifndef SCHILLINGCOIN_WALLET_SCRIPTPUBKEYMAN_H
 #define SCHILLINGCOIN_WALLET_SCRIPTPUBKEYMAN_H
 
-#include "addresstype.h"
 #include "pubkey.h"
 #include "script/script.h"
-#include "serialize.h"
-#include "util/message.h"
 
 #include <cstddef>
 #include <cstdint>
-#include <ios>
 #include <map>
 #include <set>
 
-namespace wallet {
-
+class CKeyPool;
 class CWallet;
 class WalletBatch;
-
-/** A key pool entry */
-class CKeyPool
-{
-public:
-    //! The time at which the key was generated. Set in AddKeypoolPubKeyWithDB
-    int64_t nTime;
-    //! The public key
-    CPubKey vchPubKey;
-    //! Whether this keypool entry is in the internal keypool for change outputs
-    bool fInternal;
-    //! Whether this entry was generated before the keypool split upgrade
-    bool m_pre_split;
-
-    CKeyPool();
-    CKeyPool(const CPubKey& vchPubKeyIn, bool fInternalIn);
-
-    SERIALIZE_METHODS(CKeyPool, obj)
-    {
-        int nVersion = s.GetVersion();
-
-        if (!(s.GetType() & SER_GETHASH)) {
-            READWRITE(nVersion);
-        }
-
-        READWRITE(
-            obj.nTime,
-            obj.vchPubKey);
-
-        bool fInternal = obj.fInternal;
-
-        try {
-            READWRITE(fInternal);
-        } catch (std::ios_base::failure&) {
-            fInternal = false;
-        }
-
-        SER_READ(obj,
-            obj.fInternal = fInternal;
-        );
-
-        bool m_pre_split = obj.m_pre_split;
-
-        try {
-            READWRITE(m_pre_split);
-        } catch (std::ios_base::failure&) {
-            m_pre_split = false;
-        }
-
-        SER_READ(obj,
-            obj.m_pre_split = m_pre_split;
-        );
-    }
-};
 
 //! Default for -keypool.
 static const uint32_t DEFAULT_KEYPOOL_SIZE = 1000;
@@ -112,9 +53,6 @@ public:
 
     //! Mark keypool destinations found in a script as used.
     void MarkUnusedAddresses(const CScript& script);
-
-    //! Sign a message using the private key for the supplied public-key hash.
-    SigningResult SignMessage(const std::string& message, const PKHash& pkhash, std::string& signature) const;
 
     //! Return keypool statistics.
     size_t KeypoolCountExternalKeys() const;
@@ -164,7 +102,5 @@ private:
     void AddKeypoolPubkeyWithDB(const CPubKey& pubkey, bool internal, WalletBatch& batch);
     void MarkReserveKeysAsUsed(int64_t keypool_id);
 };
-
-} // namespace wallet
 
 #endif // SCHILLINGCOIN_WALLET_SCRIPTPUBKEYMAN_H

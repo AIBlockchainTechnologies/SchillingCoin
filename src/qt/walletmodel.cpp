@@ -8,24 +8,20 @@
 #include "walletmodel.h"
 
 #include "addresstablemodel.h"
-#include "clientmodel.h"
+#include "guiconstants.h"
+#include "recentrequeststablemodel.h"
+#include "transactiontablemodel.h"
+
 #include "db.h"
 #include "guiinterface.h"
-#include "guiconstants.h"
 #include "key_io.h"
 #include "keystore.h"
-#include "node/blockstorage.h"
-#include "recentrequeststablemodel.h"
+#include "main.h"
 #include "sync.h"
-#include "transactiontablemodel.h"
-#include "validation.h"
-#include "wallet/fees.h"
 #include "wallet/wallet.h"
 #include "wallet/walletdb.h"
 
-#include <functional>
 #include <iostream>
-#include <memory>
 #include <mutex>
 #include <stdint.h>
 
@@ -40,12 +36,10 @@ static std::mutex g_queueMutex;
 static bool fQueueNotifications = false;
 static std::vector<std::pair<uint256, ChangeType>> vQueueNotifications;
 
-WalletModel::WalletModel(std::unique_ptr<interfaces::Wallet> wallet, ClientModel& client_model, const PlatformStyle* platformStyle, QObject* parent) :
+WalletModel::WalletModel(CWallet* wallet, OptionsModel* optionsModel, QObject* parent) :
     QObject(parent),
-    m_wallet(std::move(wallet)),
-    m_client_model(&client_model),
-    m_platform_style(platformStyle),
-    optionsModel(client_model.getOptionsModel()),
+    wallet(wallet),
+    optionsModel(optionsModel),
     addressTableModel(nullptr),
     transactionTableModel(nullptr),
     recentRequestsTableModel(nullptr),
@@ -56,8 +50,6 @@ WalletModel::WalletModel(std::unique_ptr<interfaces::Wallet> wallet, ClientModel
     cachedEncryptionStatus(Unencrypted),
     cachedNumBlocks(0)
 {
-    CWallet* const wallet = m_wallet->wallet();
-
     fHaveWatchOnly = wallet->HaveWatchOnly();
     fHaveMultiSig = wallet->HaveMultiSig();
     fForceCheckBalanceChanged = false;
@@ -191,7 +183,7 @@ bool WalletModel::isWalletLocked(bool fFullUnlocked) const
 
 bool IsImportingOrReindexing()
 {
-    return node::fImporting || node::fReindex;
+    return fImporting || fReindex;
 }
 
 void WalletModel::pollBalanceChanged()
@@ -288,41 +280,6 @@ void WalletModel::checkBalanceChanged()
 void WalletModel::setWalletDefaultFee(CAmount fee)
 {
     payTxFee = CFeeRate(fee);
-}
-
-bool WalletModel::hasWalletCustomFee()
-{
-    LOCK(wallet->cs_wallet);
-    return wallet->fUseCustomFee;
-}
-
-bool WalletModel::getWalletCustomFee(CAmount& nFeeRet)
-{
-    LOCK(wallet->cs_wallet);
-    nFeeRet = wallet->nCustomFee;
-    return wallet->fUseCustomFee;
-}
-
-void WalletModel::setWalletCustomFee(bool fUseCustomFee, const CAmount nFee)
-{
-    LOCK(wallet->cs_wallet);
-
-    WalletBatch batch(*wallet->database);
-
-    if (wallet->fUseCustomFee != fUseCustomFee) {
-        wallet->fUseCustomFee = fUseCustomFee;
-        batch.WriteUseCustomFee(fUseCustomFee);
-    }
-
-    if (wallet->nCustomFee != nFee) {
-        wallet->nCustomFee = nFee;
-        batch.WriteCustomFeeValue(nFee);
-    }
-}
-
-CAmount WalletModel::getNetMinFee()
-{
-    return GetRequiredFee(1000);
 }
 
 void WalletModel::updateTransaction()
@@ -549,7 +506,7 @@ WalletModel::SendCoinsReturn WalletModel::sendCoins(WalletModelTransaction& tran
         }
 
         CReserveKey* keyChange = transaction.getPossibleKeyChange();
-        if (!wallet->CommitTransaction(*newTx, *keyChange, "tx"))
+        if (!wallet->CommitTransaction(*newTx, *keyChange, (recipients[0].useSwiftTX) ? "ix" : "tx"))
             return TransactionCommitFailed;
 
         CTransaction* t = (CTransaction*)newTx;
@@ -964,12 +921,8 @@ bool WalletModel::getMNCollateralCandidate(COutPoint& outPoint)
     std::vector<COutput> vCoins;
     wallet->AvailableCoins(&vCoins, true, nullptr, false, ONLY_15000);
     for (const COutput& out : vCoins) {
-        const COutPoint candidate(
-            Txid::FromUint256(out.tx->GetHash()),
-            out.i);
-
-        if (!isLockedCoin(candidate)) {
-            outPoint = candidate;
+        if (!isLockedCoin(out.tx->GetHash(), out.i)) {
+            outPoint = COutPoint(out.tx->GetHash(), out.i);
             return true;
         }
     }
@@ -979,7 +932,7 @@ bool WalletModel::getMNCollateralCandidate(COutPoint& outPoint)
 bool WalletModel::isSpent(const COutPoint& outpoint) const
 {
     LOCK2(cs_main, wallet->cs_wallet);
-    return wallet->IsSpent(outpoint);
+    return wallet->IsSpent(outpoint.hash, outpoint.n);
 }
 
 void WalletModel::listCoins(std::map<QString, std::vector<COutput> >& mapCoins) const
@@ -1041,10 +994,10 @@ void WalletModel::listCoins(std::map<QString, std::vector<COutput> >& mapCoins) 
     }
 }
 
-bool WalletModel::isLockedCoin(const COutPoint& output) const
+bool WalletModel::isLockedCoin(uint256 hash, unsigned int n) const
 {
     LOCK2(cs_main, wallet->cs_wallet);
-    return wallet->IsLockedCoin(output);
+    return wallet->IsLockedCoin(hash, n);
 }
 
 void WalletModel::lockCoin(COutPoint& output)

@@ -9,19 +9,22 @@
 #include "config/schillingcoin-config.h"
 #endif
 
+#include "optionsmodel.h"
+
 #include "bitcoinunits.h"
-#include "consensus/amount.h"
 #include "guiutil.h"
+
+#include "amount.h"
 #include "init.h"
+#include "main.h"
 #include "net.h"
 #include "netbase.h"
-#include "optionsmodel.h"
 #include "txdb.h"
 #include "util.h"
 #include "util/system.h"
-#include "validation.h"
 
 #ifdef ENABLE_WALLET
+#include "masternodeconfig.h"
 #include "wallet/wallet.h"
 #include "wallet/walletdb.h"
 #endif

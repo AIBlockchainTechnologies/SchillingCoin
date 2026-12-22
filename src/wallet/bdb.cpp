@@ -12,14 +12,13 @@
 #include "hash.h"
 #include "logging.h"
 #include "protocol.h"
-#include "util/strencodings.h"
-#include "util/string.h"
 #include "util/system.h"
-#include "util/time.h"
+#include "util/string.h"
+#include "utilstrencodings.h"
+#include "utiltime.h"
 #include "wallet/walletutil.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
@@ -34,8 +33,8 @@
 #include <boost/thread.hpp>
 #include <boost/version.hpp>
 
-namespace wallet {
-namespace {
+namespace
+{
 
 /**
  * Make sure the database has a unique file ID within the environment.
@@ -1156,7 +1155,7 @@ bool BerkeleyBatch::Rewrite(BerkeleyDatabase& database, const char* pszSkip)
             }
         }
 
-        UninterruptibleSleep(std::chrono::milliseconds{100});
+        MilliSleep(100);
     }
 }
 
@@ -1395,7 +1394,7 @@ bool BerkeleyDatabase::Backup(const std::string& strDest)
             }
         }
 
-        UninterruptibleSleep(std::chrono::milliseconds{100});
+        MilliSleep(100);
     }
 }
 
@@ -1424,7 +1423,7 @@ void BerkeleyDatabase::ReloadDbEnv()
         env->ReloadDbEnv();
 }
 
-std::unique_ptr<BerkeleyDatabase> MakeBerkeleyDatabase(const fs::path& path, const DatabaseOptions& options, DatabaseStatus& status, bilingual_str& error)
+std::unique_ptr<BerkeleyDatabase> MakeBerkeleyDatabase(const fs::path& path, const DatabaseOptions& options, DatabaseStatus& status, std::string& error)
 {
     status = DatabaseStatus::FAILED_LOAD;
     error.clear();
@@ -1432,9 +1431,9 @@ std::unique_ptr<BerkeleyDatabase> MakeBerkeleyDatabase(const fs::path& path, con
     if (options.require_create &&
         options.require_existing) {
         status = DatabaseStatus::FAILED_BAD_PATH;
-        error = Untranslated(
+        error =
             "Database options cannot require both creation "
-            "and an existing database.");
+            "and an existing database.";
         return nullptr;
     }
 
@@ -1443,17 +1442,17 @@ std::unique_ptr<BerkeleyDatabase> MakeBerkeleyDatabase(const fs::path& path, con
 
     if (options.require_existing && !exists) {
         status = DatabaseStatus::FAILED_NOT_FOUND;
-        error = Untranslated(strprintf(
+        error = strprintf(
             "Wallet database %s does not exist.",
-            data_file.string()));
+            data_file.string());
         return nullptr;
     }
 
     if (options.require_create && exists) {
         status = DatabaseStatus::FAILED_ALREADY_EXISTS;
-        error = Untranslated(strprintf(
+        error = strprintf(
             "Wallet database %s already exists.",
-            data_file.string()));
+            data_file.string());
         return nullptr;
     }
 
@@ -1468,7 +1467,7 @@ std::unique_ptr<BerkeleyDatabase> MakeBerkeleyDatabase(const fs::path& path, con
             ? DatabaseStatus::FAILED_LOAD
             : DatabaseStatus::FAILED_CREATE;
 
-        error = Untranslated(exception.what());
+        error = exception.what();
         return nullptr;
     }
 }
@@ -1479,5 +1478,3 @@ std::unique_ptr<WalletDatabase> MakeMockBerkeleyDatabase()
         "",
         true /* mock */);
 }
-
-} // namespace wallet

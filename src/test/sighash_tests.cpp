@@ -7,14 +7,14 @@
 #include "data/sighash.json.h"
 
 #include "consensus/tx_verify.h"
+#include "main.h"
 #include "serialize.h"
 #include "script/script.h"
 #include "script/interpreter.h"
 #include "util.h"
 #include "util/system.h"
-#include "test_schillingcoin.h"
-#include "validation.h"
 #include "version.h"
+#include "test_schillingcoin.h"
 
 #include <iostream>
 
@@ -96,12 +96,10 @@ void static RandomScript(CScript &script) {
 
 void static RandomTransaction(CMutableTransaction &tx, bool fSingle)
 {
-    tx.nVersion = CTransaction::CURRENT_VERSION;
-    tx.nType = TRANSACTION_NORMAL;
+    tx.nVersion = InsecureRand32();
     tx.vin.clear();
     tx.vout.clear();
     tx.nLockTime = (InsecureRandBool()) ? InsecureRand32() : 0;
-    tx.vExtraPayload.clear();
 
     int ins = (InsecureRandBits(2)) + 1;
     int outs = fSingle ? ins : (InsecureRandBits(2)) + 1;
