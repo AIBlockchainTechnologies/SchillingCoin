@@ -8,7 +8,7 @@
 #include "db.h"
 #include "init.h"
 #include "key_io.h"
-#include "main.h"
+#include "validation.h"
 #include "masternode-payments.h"
 #include "masternodeconfig.h"
 #include "masternodeman.h"

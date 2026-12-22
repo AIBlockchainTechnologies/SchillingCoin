@@ -90,7 +90,6 @@ HEADERS += src/activemasternode.h \
            src/key.h \
            src/keystore.h \
            src/limitedmap.h \
-           src/main.h \
            src/masternode-payments.h \
            src/masternode-sync.h \
            src/masternode.h \
@@ -128,6 +127,7 @@ HEADERS += src/activemasternode.h \
            src/utilmoneystr.h \
            src/utilstrencodings.h \
            src/utiltime.h \
+           src/validation.h
            src/version.h \
            src/wallet.h \
            src/wallet_ismine.h \
@@ -384,7 +384,6 @@ SOURCES += src/activemasternode.cpp \
            src/keepass.cpp \
            src/key.cpp \
            src/keystore.cpp \
-           src/main.cpp \
            src/masternode-payments.cpp \
            src/masternode-sync.cpp \
            src/masternode.cpp \
@@ -634,6 +633,7 @@ SOURCES += src/activemasternode.cpp \
            src/leveldb/helpers/memenv/memenv.cc \
            src/leveldb/helpers/memenv/memenv_test.cc \
            src/secp256k1/src/java/org_bitcoin_NativeSecp256k1.c
+           src/validation.cpp
 RESOURCES += src/qt/schillingcoin.qrc src/qt/schillingcoin_locale.qrc
 
 TRANSLATIONS += src/qt/locale/schillingcoin_bg.ts \

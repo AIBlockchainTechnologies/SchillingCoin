@@ -9,7 +9,7 @@
 #include "blockassembler.h"
 #include "chainparams.h"
 #include "consensus/merkle.h"
-#include "main.h"
+#include "validation.h"
 #include "pow.h"
 #include "script/standard.h"
 #include "util.h"

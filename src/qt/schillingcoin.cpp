@@ -35,7 +35,7 @@
 #include "qt/startoptionsmain.h"
 
 #include "init.h"
-#include "main.h"
+#include "validation.h"
 #include "fs.h"
 #include "rpc/server.h"
 #include "guiinterface.h"

@@ -8,7 +8,7 @@
 #include "txmempool.h"
 
 #include "clientversion.h"
-#include "main.h"
+#include "validation.h"
 #include "streams.h"
 #include "util.h"
 #include "util/system.h"

@@ -9,7 +9,7 @@
 #include "clientversion.h"
 #include "init.h"
 #include "key_io.h"
-#include "main.h"
+#include "validation.h"
 #include "masternode-sync.h"
 #include "net.h"
 #include "netaddress.h"

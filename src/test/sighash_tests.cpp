@@ -7,7 +7,7 @@
 #include "data/sighash.json.h"
 
 #include "consensus/tx_verify.h"
-#include "main.h"
+#include "validation.h"
 #include "serialize.h"
 #include "script/script.h"
 #include "script/interpreter.h"

@@ -15,7 +15,7 @@
 #include "peertablemodel.h"
 
 #include "chainparams.h"
-#include "main.h"
+#include "validation.h"
 #include "netbase.h" //
 #include "rpc/client.h"
 #include "rpc/server.h"

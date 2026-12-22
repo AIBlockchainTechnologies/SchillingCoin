@@ -9,7 +9,7 @@
 
 #include "key.h"
 #include "key_io.h"
-#include "main.h"
+#include "validation.h"
 #include "masternode.h"
 #include "net.h"
 #include "sync.h"

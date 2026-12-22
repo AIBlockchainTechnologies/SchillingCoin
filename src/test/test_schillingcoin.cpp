@@ -8,7 +8,7 @@
 
 #include "test_schillingcoin.h"
 
-#include "main.h"
+#include "validation.h"
 #include "random.h"
 #include "script/sigcache.h"
 #include "txdb.h"

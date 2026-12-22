@@ -8,7 +8,7 @@
 
 #include "coins.h"
 #include "consensus/tx_verify.h"
-#include "main.h"
+#include "validation.h"
 #include "protocol.h"
 #include "util/system.h"
 

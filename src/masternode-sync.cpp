@@ -5,7 +5,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 // clang-format off
-#include "main.h"
+#include "validation.h"
 #include "guiinterface.h"
 #include "masternode-sync.h"
 #include "masternode-payments.h"

@@ -6,7 +6,7 @@
 
 #include "init.h"
 #include "consensus/merkle.h"
-#include "main.h"
+#include "validation.h"
 #include "miner.h"
 #include "pubkey.h"
 #include "uint256.h"

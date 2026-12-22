@@ -12,7 +12,7 @@
 #include "init.h"
 #include "kernel.h"
 #include "key_io.h"
-#include "main.h"
+#include "validation.h"
 #include "rpc/server.h"
 #include "sync.h"
 #include "txdb.h"

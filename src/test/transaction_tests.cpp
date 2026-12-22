@@ -12,7 +12,7 @@
 #include "data/tx_valid.json.h"
 #include "key.h"
 #include "keystore.h"
-#include "main.h"
+#include "validation.h"
 #include "script/script.h"
 #include "script/script_error.h"
 #include "test/test_schillingcoin.h"

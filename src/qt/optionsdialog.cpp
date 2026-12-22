@@ -15,7 +15,7 @@
 #include "guiutil.h"
 #include "optionsmodel.h"
 
-#include "main.h"
+#include "validation.h"
 #include "netaddress.h"
 #include "netbase.h" // <-- REQUIRED for LookupNumeric, proxyType, GetProxy
 #include "txdb.h"

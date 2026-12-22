@@ -13,7 +13,7 @@
 
 #include "db.h"
 #include "key_io.h"
-#include "main.h"
+#include "validation.h"
 #include "script/script.h"
 #include "timedata.h"
 #include "guiinterface.h"

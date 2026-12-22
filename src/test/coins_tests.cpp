@@ -5,7 +5,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "coins.h"
-#include "main.h"
+#include "validation.h"
 #include "script/standard.h"
 #include "test/test_schillingcoin.h"
 #include "uint256.h"

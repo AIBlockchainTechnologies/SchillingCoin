@@ -10,7 +10,7 @@
 #include "guiutil.h"
 #include "init.h"
 #include "key_io.h"
-#include "main.h"
+#include "validation.h"
 #include "policy/policy.h"
 #include "primitives/transaction.h"
 #include "protocol.h"

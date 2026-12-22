@@ -13,7 +13,7 @@
 #include "coincontrol.h"
 #include "guiutil.h"
 #include "init.h"
-#include "main.h"
+#include "validation.h"
 #include "optionsmodel.h"
 #include "policy/policy.h"
 #include "wallet/wallet.h"

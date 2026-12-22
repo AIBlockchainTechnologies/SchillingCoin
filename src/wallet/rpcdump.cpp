@@ -7,7 +7,7 @@
 
 #include "bip38.h"
 #include "key_io.h"
-#include "main.h"
+#include "validation.h"
 #include "rpc/server.h"
 #include "script/script.h"
 #include "script/standard.h"

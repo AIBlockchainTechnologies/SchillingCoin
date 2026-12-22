@@ -9,8 +9,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef SCHILLINGCOIN_MAIN_H
-#define SCHILLINGCOIN_MAIN_H
+#ifndef SCHILLINGCOIN_VALIDATION_H
+#define SCHILLINGCOIN_VALIDATION_H
 
 #if defined(HAVE_CONFIG_H)
 #include "config/schillingcoin-config.h"
@@ -430,4 +430,4 @@ inline int64_t GetMNCollateral() {
     }
 }
 
-#endif // SCHILLINGCOIN_MAIN_H
+#endif // SCHILLINGCOIN_VALIDATION_H

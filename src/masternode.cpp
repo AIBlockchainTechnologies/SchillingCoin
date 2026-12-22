@@ -8,7 +8,7 @@
 #include "addrman.h"
 #include "init.h"
 #include "key_io.h"
-#include "main.h"
+#include "validation.h"
 #include "masternode.h"
 #include "masternode-payments.h"
 #include "masternode-sync.h"

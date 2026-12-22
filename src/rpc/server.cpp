@@ -11,7 +11,7 @@
 #include "guiinterface.h"
 #include "init.h"
 #include "key_io.h"
-#include "main.h"
+#include "validation.h"
 #include "random.h"
 #include "sync.h"
 #include "util.h"

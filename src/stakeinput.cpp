@@ -6,7 +6,7 @@
 #include "stakeinput.h"
 
 #include "chain.h"
-#include "main.h"
+#include "validation.h"
 #include "txdb.h"
 #include "wallet/wallet.h"
 

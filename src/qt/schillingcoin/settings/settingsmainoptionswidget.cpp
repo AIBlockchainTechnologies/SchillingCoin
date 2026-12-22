@@ -17,7 +17,7 @@
 #include "clientmodel.h"
 #include "qt/schillingcoin/qtutils.h"
 
-#include "main.h" // for MAX_SCRIPTCHECK_THREADS
+#include "validation.h" // for MAX_SCRIPTCHECK_THREADS
 #include "netbase.h"
 #include "txdb.h" // for -dbcache defaults
 

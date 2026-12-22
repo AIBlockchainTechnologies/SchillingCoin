@@ -18,7 +18,7 @@
 #include "key.h"
 #include "key_io.h"
 #include "keystore.h"
-#include "main.h"
+#include "validation.h"
 #include "operationresult.h"
 #include "primitives/block.h"
 #include "primitives/transaction.h"

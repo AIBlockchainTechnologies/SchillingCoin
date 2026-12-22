@@ -8,7 +8,7 @@
 #include "rpc/server.h"
 
 #include "clientversion.h"
-#include "main.h"
+#include "validation.h"
 #include "net.h"
 #include "netbase.h"
 #include "netaddress.h"

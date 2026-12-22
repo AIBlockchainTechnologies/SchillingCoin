@@ -16,7 +16,7 @@
 #include "guiinterface.h"
 #include "key_io.h"
 #include "keystore.h"
-#include "main.h"
+#include "validation.h"
 #include "sync.h"
 #include "wallet/wallet.h"
 #include "wallet/walletdb.h"

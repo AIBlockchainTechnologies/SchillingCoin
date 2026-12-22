@@ -5,7 +5,7 @@
 
 #include "chainparams.h"
 #include "crypto/common.h"
-#include "main.h"
+#include "validation.h"
 #include "util.h"
 #include "util/string.h"
 #include "zmqpublishnotifier.h"

@@ -133,7 +133,6 @@ BITCOIN_CORE_H = \
   legacy/stakemodifier.h \
   limitedmap.h \
   logging.h \
-  main.h \
   memusage.h \
   masternode.h \
   masternode-payments.h \
@@ -198,6 +197,7 @@ BITCOIN_CORE_H = \
   util/string.h \
   util/system.h \
   util/threadnames.h \
+  validation.h \
   validationinterface.h \
   version.h \
   wallet/bdb.h \
@@ -238,7 +238,6 @@ libbitcoin_server_a_SOURCES = \
   httprpc.cpp \
   httpserver.cpp \
   init.cpp \
-  main.cpp \
   merkleblock.cpp \
   miner.cpp \
   net.cpp \
@@ -258,6 +257,7 @@ libbitcoin_server_a_SOURCES = \
   torcontrol.cpp \
   txdb.cpp \
   txmempool.cpp \
+  validation.cpp \
   validationinterface.cpp \
   $(BITCOIN_CORE_H)
 

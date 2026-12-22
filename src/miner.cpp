@@ -17,7 +17,7 @@
 #include "consensus/merkle.h"
 #include "consensus/tx_verify.h"
 #include "hash.h"
-#include "main.h"
+#include "validation.h"
 #include "masternode-payments.h"
 #include "masternode-sync.h"
 #include "net.h"

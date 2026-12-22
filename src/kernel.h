@@ -9,7 +9,7 @@
 #ifndef SchillingCoin_KERNEL_H
 #define SchillingCoin_KERNEL_H
 
-#include "main.h"
+#include "validation.h"
 #include "stakeinput.h"
 
 class CStakeKernel {

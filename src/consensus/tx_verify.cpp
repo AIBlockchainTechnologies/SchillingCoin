@@ -6,7 +6,7 @@
 #include "tx_verify.h"
 
 #include "consensus/consensus.h"
-#include "main.h"
+#include "../validation.h"
 #include "script/interpreter.h"
 
 bool IsFinalTx(const CTransaction& tx, int nBlockHeight, int64_t nBlockTime)
